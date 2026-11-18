@@ -28,7 +28,7 @@ Parameters:
 
   BedrockRegion:
     Type: String
-    Default: eu-west-2
+    Default: us-east-1
     Description: AWS region for Bedrock model access
 
   GardenDataTableName:
@@ -53,7 +53,8 @@ Parameters:
 
   LambdaLayerArn:
     Type: String
-    Description: ARN of the existing Lambda layer containing shared Python dependencies
+    Default: ""
+    Description: ARN of the existing Lambda layer containing shared Python dependencies (leave empty to skip)
 
   CodeS3Bucket:
     Type: String
@@ -64,6 +65,9 @@ Parameters:
     Type: String
     Default: ""
     Description: S3 key for Lambda deployment package (optional)
+
+Conditions:
+  HasLambdaLayer: !Not [!Equals [!Ref LambdaLayerArn, ""]]
 
 Resources:
   # Cognito User Pool
@@ -203,7 +207,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: lambda:InvokeFunction
-                Resource: !GetAtt GardeningApiHandlerFunction.Arn
+                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:gardening-api-handler-${Environment}'
         - PolicyName: BedrockAccess
           PolicyDocument:
             Version: '2012-10-17'
@@ -382,6 +386,8 @@ Resources:
       Runtime: python3.13
       Handler: src.agent.lambda_handler
       Role: !GetAtt LambdaExecutionRole.Arn
+      Layers:
+        - !If [HasLambdaLayer, !Ref LambdaLayerArn, !Ref AWS::NoValue]
       Code:
         ZipFile: |
           # Placeholder code - actual deployment will use packaged source
@@ -409,7 +415,7 @@ Resources:
       Handler: src/api/router.lambda_handler
       Role: !GetAtt LambdaExecutionRole.Arn
       Layers:
-        - !Ref LambdaLayerArn
+        - !If [HasLambdaLayer, !Ref LambdaLayerArn, !Ref AWS::NoValue]
       Code:
         ZipFile: |
           # Placeholder code - actual deployment will use packaged source

@@ -1,6 +1,36 @@
 # garden_app
 
-A new Flutter project.
+A Flutter gardening app with AWS Cognito authentication.
+
+## Setup
+
+1. Copy `.env.example` to `.env` and fill in your Cognito values:
+
+```sh
+cp .env.example .env
+```
+
+```
+COGNITO_POOL_ID=us-east-1_XXXXXXXXX
+COGNITO_CLIENT_ID=XXXXXXXXXXXXXXXXXXXXXXXXXX
+```
+
+Find these in the AWS Console under **Cognito → User Pools → your pool**.
+
+## Running
+
+Always pass the env file so Cognito credentials are injected at build time:
+
+```sh
+flutter run --dart-define-from-file=.env
+```
+
+## Building
+
+```sh
+flutter build apk --dart-define-from-file=.env
+flutter build ios --dart-define-from-file=.env
+```
 
 ## Getting Started
 

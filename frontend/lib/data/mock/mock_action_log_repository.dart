@@ -1,4 +1,5 @@
 import '../../models/action_log_entry.dart';
+import '../../models/chat_response.dart';
 import '../../repositories/action_log_repository.dart';
 
 class MockActionLogRepository implements ActionLogRepository {
@@ -315,5 +316,56 @@ class MockActionLogRepository implements ActionLogRepository {
             (log.occurredAt.isAtSameMomentAs(todayStart) ||
                 log.occurredAt.isAfter(todayStart)))
         .toList();
+  }
+
+  @override
+  Future<void> updateLog(String actionId, Map<String, dynamic> patch) async {
+    // No-op stub — mock data is not mutated
+  }
+
+  @override
+  Future<ChatResponse> chatMessage(
+    String actionId,
+    String message, {
+    List<String> imageRefs = const [],
+  }) async {
+    return const ChatResponse(
+      reply: 'Mock AI response',
+      diagnosisCard: null,
+    );
+  }
+
+  @override
+  Future<List<ActionLogEntry>> getFilteredLogs({
+    required String type,
+    bool? resolved,
+    String? date,
+  }) async {
+    final actionType = _actionTypeFromString(type);
+    if (actionType == null) return [];
+    return _logs
+        .where((log) => log.actionType == actionType)
+        .toList()
+      ..sort((a, b) => b.occurredAt.compareTo(a.occurredAt));
+  }
+
+  /// Maps the string type value used by the API to the [ActionType] enum.
+  ActionType? _actionTypeFromString(String type) {
+    switch (type) {
+      case 'watered':
+        return ActionType.watered;
+      case 'fertilised':
+        return ActionType.fertilised;
+      case 'pruned':
+        return ActionType.pruned;
+      case 'repotted':
+        return ActionType.repotted;
+      case 'issue_found':
+        return ActionType.issueFound;
+      case 'other':
+        return ActionType.other;
+      default:
+        return null;
+    }
   }
 }

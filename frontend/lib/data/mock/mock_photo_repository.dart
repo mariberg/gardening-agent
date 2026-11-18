@@ -1,6 +1,7 @@
 import '../../models/action_log_entry.dart';
 import '../../models/ai_analysis.dart';
 import '../../models/plant_photo.dart';
+import '../../models/presign_response.dart';
 import '../../repositories/photo_repository.dart';
 
 class MockPhotoRepository implements PhotoRepository {
@@ -287,5 +288,27 @@ class MockPhotoRepository implements PhotoRepository {
   @override
   Future<AIAnalysis?> getAnalysisForPhoto(String photoId) async {
     return _analyses[photoId];
+  }
+
+  @override
+  Future<PresignResponse> presignUpload(
+      String instanceId, String actionId, String contentType) async {
+    return PresignResponse(
+      uploadUrl: 'https://mock-s3.example.com/presigned',
+      s3Key: 'mock/$instanceId/$actionId.jpg',
+      expiresAt: DateTime.now().add(const Duration(minutes: 15)),
+    );
+  }
+
+  @override
+  Future<void> uploadToS3(
+      String uploadUrl, List<int> bytes, String contentType) async {
+    // no-op in mock
+  }
+
+  @override
+  Future<void> triggerPhotoAnalysis(
+      String photoId, String instanceId, String actionId) async {
+    // no-op in mock (fire-and-forget)
   }
 }

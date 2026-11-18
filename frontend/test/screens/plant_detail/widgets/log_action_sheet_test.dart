@@ -6,6 +6,7 @@ import 'package:garden_app/data/mock/mock_dashboard_repository.dart';
 import 'package:garden_app/data/mock/mock_photo_repository.dart';
 import 'package:garden_app/data/mock/mock_plant_repository.dart';
 import 'package:garden_app/data/mock/mock_user_repository.dart';
+import 'package:garden_app/data/mock/mock_watering_repository.dart';
 import 'package:garden_app/data/repository_provider.dart';
 import 'package:garden_app/models/plant_instance.dart';
 import 'package:garden_app/screens/plant_detail/widgets/log_action_sheet.dart';
@@ -26,6 +27,7 @@ void main() {
       sunRequirement: 'Full sun',
       speciesCommonName: 'Cherry Tomato',
       speciesLatinName: 'Solanum lycopersicum',
+      updatedAt: DateTime(2025, 5, 1),
     );
   });
 
@@ -37,6 +39,7 @@ void main() {
       photoRepository: MockPhotoRepository(),
       dashboardRepository: MockDashboardRepository(),
       userRepository: MockUserRepository(),
+      wateringRepository: MockWateringRepository(),
       child: MaterialApp(
         home: Scaffold(
           body: Builder(

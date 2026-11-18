@@ -1,37 +1,140 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:garden_app/data/mock/mock_action_log_repository.dart';
-import 'package:garden_app/data/mock/mock_care_instruction_repository.dart';
-import 'package:garden_app/data/mock/mock_dashboard_repository.dart';
-import 'package:garden_app/data/mock/mock_photo_repository.dart';
-import 'package:garden_app/data/mock/mock_plant_repository.dart';
-import 'package:garden_app/data/mock/mock_user_repository.dart';
+import 'package:garden_app/auth/auth_notifier.dart';
+import 'package:garden_app/auth/auth_provider.dart';
+import 'package:garden_app/auth/cognito_auth_service.dart';
+import 'package:garden_app/auth/secure_token_store.dart';
+import 'package:garden_app/config/app_config.dart';
+import 'package:garden_app/data/http/http_action_log_repository.dart';
+import 'package:garden_app/data/http/http_care_instruction_repository.dart';
+import 'package:garden_app/data/http/http_dashboard_repository.dart';
+import 'package:garden_app/data/http/http_photo_repository.dart';
+import 'package:garden_app/data/http/http_plant_repository.dart';
+import 'package:garden_app/data/http/http_user_repository.dart';
+import 'package:garden_app/data/http/http_watering_repository.dart';
 import 'package:garden_app/data/repository_provider.dart';
-import 'package:garden_app/screens/home/app_shell.dart';
+import 'package:garden_app/network/api_client.dart';
+import 'package:garden_app/screens/auth/route_guard.dart';
 import 'package:garden_app/screens/photo_detail/photo_detail_view.dart';
 import 'package:garden_app/screens/plant_detail/plant_detail_screen.dart';
+import 'package:garden_app/services/session_service.dart';
 import 'package:garden_app/theme/app_colors.dart';
 
-void main() {
-  runApp(const GardenApp());
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // Asserts that API_GATEWAY_URL (and Cognito vars) are set. Runs in debug
+  // mode only — intentional per design (Requirement 1.1, 1.2).
+  AppConfig.validate();
+  debugPrint('API URL: ${AppConfig.apiGatewayUrl}');
+
+  final authNotifier = AuthNotifier();
+  final tokenStore = SecureTokenStore();
+  final authService = CognitoAuthService(
+    notifier: authNotifier,
+    tokenStore: tokenStore,
+  );
+
+  final apiClient = ApiClient(
+    authService: authService,
+    baseUrl: AppConfig.apiGatewayUrl,
+  );
+
+  runApp(
+    AuthProvider(
+      notifier: authNotifier,
+      authService: authService,
+      child: GardenApp(apiClient: apiClient, authService: authService),
+    ),
+  );
+
+  // Start session restore after runApp so the UI is up and can show the
+  // SplashLoadingScreen while tokens are being verified.
+  unawaited(authService.restoreSession());
 }
 
-class GardenApp extends StatelessWidget {
-  const GardenApp({super.key});
+// ---------------------------------------------------------------------------
+// Lifecycle observer
+// ---------------------------------------------------------------------------
+
+/// Resets [SessionService] when the app is backgrounded or terminated so the
+/// next foreground launch fires session-open again (Requirement 7.5).
+class _LifecycleObserver extends WidgetsBindingObserver {
+  final SessionService session;
+  _LifecycleObserver(this.session);
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.detached ||
+        state == AppLifecycleState.paused) {
+      session.reset();
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// GardenApp
+// ---------------------------------------------------------------------------
+
+class GardenApp extends StatefulWidget {
+  const GardenApp({
+    super.key,
+    required this.apiClient,
+    required this.authService,
+  });
+
+  final ApiClient apiClient;
+  final CognitoAuthService authService;
+
+  @override
+  State<GardenApp> createState() => _GardenAppState();
+}
+
+class _GardenAppState extends State<GardenApp> {
+  late final HttpDashboardRepository _dashboardRepository;
+  late final HttpUserRepository _userRepository;
+  late final SessionService _sessionService;
+  late final _LifecycleObserver _lifecycleObserver;
+
+  @override
+  void initState() {
+    super.initState();
+
+    _dashboardRepository = HttpDashboardRepository(widget.apiClient);
+    _userRepository = HttpUserRepository(widget.apiClient, widget.authService);
+
+    _sessionService = SessionService(
+      dashboardRepo: _dashboardRepository,
+      userRepo: _userRepository,
+    );
+
+    _lifecycleObserver = _LifecycleObserver(_sessionService);
+    WidgetsBinding.instance.addObserver(_lifecycleObserver);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(_lifecycleObserver);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return RepositoryProvider(
-      plantRepository: MockPlantRepository(),
-      actionLogRepository: MockActionLogRepository(),
-      careInstructionRepository: MockCareInstructionRepository(),
-      photoRepository: MockPhotoRepository(),
-      dashboardRepository: MockDashboardRepository(),
-      userRepository: MockUserRepository(),
+      plantRepository: HttpPlantRepository(widget.apiClient),
+      actionLogRepository: HttpActionLogRepository(widget.apiClient),
+      careInstructionRepository:
+          HttpCareInstructionRepository(widget.apiClient),
+      photoRepository: HttpPhotoRepository(widget.apiClient),
+      dashboardRepository: _dashboardRepository,
+      userRepository: _userRepository,
+      wateringRepository: HttpWateringRepository(widget.apiClient),
       child: MaterialApp(
         title: 'Garden App',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.lightTheme,
-        home: const AppShell(),
+        home: RouteGuard(sessionService: _sessionService),
         onGenerateRoute: _onGenerateRoute,
       ),
     );

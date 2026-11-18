@@ -17,6 +17,10 @@
   },
   {
     "ParameterKey": "BedrockRegion",
-    "ParameterValue": "eu-west-2"
+    "ParameterValue": "us-east-1"
+  },
+  {
+    "ParameterKey": "LambdaLayerArn",
+    "ParameterValue": "arn:aws:lambda:us-east-1:696551956218:layer:strands:6"
   }
 ]

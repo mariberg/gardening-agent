@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../auth/auth_provider.dart';
 import '../../data/repository_provider.dart';
 import '../../models/garden_statistics.dart';
 import '../../models/user_profile.dart';
@@ -29,6 +30,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _isLoading = true;
   bool _hasError = false;
   bool _hasLoadedData = false;
+  bool _isSigningOut = false;
 
   @override
   void didChangeDependencies() {
@@ -68,31 +70,31 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Future<void> _handleSignOut() async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (ctx) => AlertDialog(
         title: const Text('Sign Out'),
         content: const Text('Are you sure you want to sign out?'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Cancel'),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Sign Out'),
           ),
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+
+    if (confirmed != true) return; // Req 7.7: no action on cancel
+
+    setState(() => _isSigningOut = true);
     try {
-      final userRepo = RepositoryProvider.of<UserRepository>(context);
-      await userRepo.signOut();
-      // Placeholder: navigate to sign-in screen
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Sign out failed: $e')),
-      );
+      // ignore: use_build_context_synchronously
+      await AuthProvider.serviceOf(context).signOut();
+      // RouteGuard handles navigation to LoginScreen automatically (Req 7.5)
+    } finally {
+      if (mounted) setState(() => _isSigningOut = false);
     }
   }
 
@@ -178,7 +180,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ],
             ),
             const SizedBox(height: 16),
-            SignOutButton(onTap: _handleSignOut),
+            SignOutButton(onTap: _isSigningOut ? null : _handleSignOut),
             const SizedBox(height: 32),
           ],
         ),

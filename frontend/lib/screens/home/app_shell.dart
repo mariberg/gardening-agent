@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../services/session_service.dart';
 import '../../theme/app_colors.dart';
 import '../plants/plants_screen.dart';
 import '../profile/profile_screen.dart';
@@ -7,7 +8,9 @@ import '../watering/watering_screen.dart';
 import 'dashboard_screen.dart';
 
 class AppShell extends StatefulWidget {
-  const AppShell({super.key});
+  const AppShell({super.key, required this.sessionService});
+
+  final SessionService sessionService;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -16,17 +19,17 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   int _currentIndex = 0;
 
-  static const _screens = <Widget>[
-    DashboardScreen(),
-    WateringScreen(),
-    PlantsScreen(),
-    ProfileScreen(),
-  ];
-
   @override
   Widget build(BuildContext context) {
+    final screens = <Widget>[
+      DashboardScreen(sessionService: widget.sessionService),
+      const WateringScreen(),
+      const PlantsScreen(),
+      const ProfileScreen(),
+    ];
+
     return Scaffold(
-      body: IndexedStack(index: _currentIndex, children: _screens),
+      body: IndexedStack(index: _currentIndex, children: screens),
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _currentIndex,
         onTap: (i) => setState(() => _currentIndex = i),

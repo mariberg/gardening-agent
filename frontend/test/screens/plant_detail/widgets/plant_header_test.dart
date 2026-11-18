@@ -24,6 +24,7 @@ void main() {
       sunRequirement: 'Full sun',
       speciesCommonName: 'Cherry Tomato',
       speciesLatinName: 'Solanum lycopersicum',
+      updatedAt: DateTime(2025, 5, 1),
     );
   }
 
@@ -126,6 +127,7 @@ void main() {
         sunRequirement: 'Full sun',
         speciesCommonName: 'Test',
         speciesLatinName: 'Testus',
+        updatedAt: DateTime(2025, 5, 1),
       );
       await tester.pumpWidget(buildHeader(noWaterPlant));
       // Only 2 chips: status + sun

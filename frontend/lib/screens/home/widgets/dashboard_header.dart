@@ -7,10 +7,18 @@ import 'ai_summary_card.dart';
 /// Dark green header section displaying the "YOUR GARDEN" label,
 /// a time-aware greeting, and the [AiSummaryCard].
 class DashboardHeader extends StatelessWidget {
-  const DashboardHeader({super.key, required this.summary});
+  const DashboardHeader({
+    super.key,
+    required this.summary,
+    this.userName = 'Gardener',
+  });
 
-  /// Dashboard data used for the greeting name and AI card content.
+  /// Dashboard data used for the AI card content.
   final DashboardSummary summary;
+
+  /// The user's display name for the greeting (sourced separately from
+  /// [UserRepository] since [DashboardSummary] no longer carries it).
+  final String userName;
 
   String _greeting(String name) {
     final hour = DateTime.now().hour;
@@ -39,7 +47,7 @@ class DashboardHeader extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            _greeting(summary.userName),
+            _greeting(userName),
             style: const TextStyle(
               color: AppColors.heroText,
               fontSize: 24,

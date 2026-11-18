@@ -20,6 +20,7 @@ class MockPlantRepository implements PlantRepository {
           'Your Cherry Tomato is doing great! The recent warm spell has '
           'boosted growth. Consider adding a light feed of tomato fertiliser '
           'this week to support the new fruit clusters forming.',
+      updatedAt: DateTime(2025, 5, 1),
     ),
     PlantInstance(
       instanceId: 'plant-002',
@@ -38,6 +39,7 @@ class MockPlantRepository implements PlantRepository {
           'Your Basil is showing early signs of overwatering — the lower '
           'leaves are slightly yellow. Let the soil dry out before the next '
           'watering and ensure the planter has good drainage.',
+      updatedAt: DateTime(2025, 5, 1),
     ),
     PlantInstance(
       instanceId: 'plant-003',
@@ -56,6 +58,7 @@ class MockPlantRepository implements PlantRepository {
           'Powdery mildew has been detected on several leaves. Remove '
           'affected foliage promptly and improve air circulation around the '
           'plant. A diluted milk spray can help prevent further spread.',
+      updatedAt: DateTime(2025, 5, 1),
     ),
   ];
 

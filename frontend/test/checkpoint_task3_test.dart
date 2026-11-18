@@ -8,11 +8,13 @@ void main() {
     final repo = MockDashboardRepository();
     final summary = await repo.getDashboardSummary();
 
-    expect(summary.userName, 'Alex');
+    // userName is no longer part of DashboardSummary — sourced separately.
+    expect(summary.aiSummaryText, isNotNull);
     expect(summary.aiSummaryText, isNotEmpty);
     expect(summary.weatherChips.length, greaterThanOrEqualTo(2));
     expect(summary.weatherChips[0].label, '18°C today');
     expect(summary.weatherChips[1].label, 'Rain tomorrow');
+    expect(summary.generatedAt, isA<DateTime>());
   });
 
   test('MockActionLogRepository can be instantiated and getUnresolvedIssues works', () async {

@@ -14,7 +14,8 @@ class AiSummaryCard extends StatelessWidget {
   });
 
   /// The AI-generated summary text to display.
-  final String summaryText;
+  /// When null the card shows a "being prepared" placeholder (Requirement 6.3).
+  final String? summaryText;
 
   /// Weather data chips shown below the summary text.
   final List<WeatherChip> weatherChips;
@@ -59,11 +60,14 @@ class AiSummaryCard extends StatelessWidget {
           const SizedBox(height: 12),
           // Summary text
           Text(
-            summaryText,
-            style: const TextStyle(
-              color: AppColors.heroMuted,
+            summaryText ?? 'Your garden summary is being prepared',
+            style: TextStyle(
+              color: summaryText != null
+                  ? AppColors.heroMuted
+                  : AppColors.heroSubtitle,
               fontSize: 14,
               height: 1.5,
+              fontStyle: summaryText == null ? FontStyle.italic : FontStyle.normal,
             ),
           ),
           const SizedBox(height: 12),

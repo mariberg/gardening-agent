@@ -6,6 +6,7 @@ import 'package:garden_app/data/mock/mock_dashboard_repository.dart';
 import 'package:garden_app/data/mock/mock_photo_repository.dart';
 import 'package:garden_app/data/mock/mock_plant_repository.dart';
 import 'package:garden_app/data/mock/mock_user_repository.dart';
+import 'package:garden_app/data/mock/mock_watering_repository.dart';
 import 'package:garden_app/data/repository_provider.dart';
 import 'package:garden_app/screens/plant_detail/plant_detail_screen.dart';
 import 'package:garden_app/theme/app_colors.dart';
@@ -21,6 +22,7 @@ void main() {
       photoRepository: MockPhotoRepository(),
       dashboardRepository: MockDashboardRepository(),
       userRepository: MockUserRepository(),
+      wateringRepository: MockWateringRepository(),
       child: MaterialApp(
         home: PlantDetailScreen(plantInstanceId: plantInstanceId),
       ),

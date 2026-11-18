@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../data/repository_provider.dart';
@@ -7,6 +9,8 @@ import '../../models/plant_instance.dart';
 import '../../repositories/action_log_repository.dart';
 import '../../repositories/dashboard_repository.dart';
 import '../../repositories/plant_repository.dart';
+import '../../services/session_service.dart';
+import 'home_cubit.dart';
 import 'widgets/alert_card.dart';
 import 'widgets/dashboard_header.dart';
 import 'widgets/plant_grid.dart';
@@ -14,12 +18,19 @@ import 'widgets/plants_section_header.dart';
 
 /// The Home tab content — a scrollable dashboard displaying the garden overview.
 ///
-/// Fetches data from [PlantRepository], [ActionLogRepository], and
-/// [DashboardRepository] via [RepositoryProvider]. Shows a loading indicator
-/// while data loads, an error message if the plant repository throws, and
-/// silently hides the alert card if the action log repository throws.
+/// Fetches plant and action-log data directly, and delegates dashboard-summary
+/// fetching (including AI-summary polling) to [HomeCubit].
+///
+/// Fires the session-open AI trigger exactly once per session via [SessionService]
+/// (Requirement 7.5).
+///
+/// Shows a loading indicator while plants load, an error message if the plant
+/// repository throws, and silently hides the alert card if the action log
+/// repository throws.
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key});
+  const DashboardScreen({super.key, required this.sessionService});
+
+  final SessionService sessionService;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -31,11 +42,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   List<PlantInstance> _plants = [];
   List<ActionLogEntry> _unresolvedIssues = [];
-  DashboardSummary _summary = const DashboardSummary(
-    aiSummaryText: '',
-    weatherChips: [],
-    userName: 'Gardener',
-  );
+
+  late HomeCubit _homeCubit;
 
   @override
   void initState() {
@@ -44,10 +52,37 @@ class _DashboardScreenState extends State<DashboardScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadData());
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Initialise HomeCubit lazily so RepositoryProvider is accessible.
+    // _isLoading guard ensures we don't recreate on every rebuild.
+    if (_isLoading) {
+      final dashboardRepo =
+          RepositoryProvider.of<DashboardRepository>(context);
+      _homeCubit = HomeCubit(dashboardRepo);
+      _homeCubit.addListener(_onCubitChanged);
+    }
+  }
+
+  void _onCubitChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _homeCubit
+      ..removeListener(_onCubitChanged)
+      ..dispose();
+    super.dispose();
+  }
+
   Future<void> _loadData() async {
     final plantRepo = RepositoryProvider.of<PlantRepository>(context);
     final actionLogRepo = RepositoryProvider.of<ActionLogRepository>(context);
-    final dashboardRepo = RepositoryProvider.of<DashboardRepository>(context);
+
+    // Fire session-open once per session (Requirement 7.5). Fire-and-forget.
+    unawaited(widget.sessionService.triggerIfNeeded());
 
     try {
       final plants = await plantRepo.getAllPlants();
@@ -60,25 +95,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
         debugPrint('ActionLogRepository error (non-critical): $e');
       }
 
-      // Dashboard summary is non-critical — use fallback on failure.
-      DashboardSummary summary = const DashboardSummary(
-        aiSummaryText: '',
-        weatherChips: [],
-        userName: 'Gardener',
-      );
-      try {
-        summary = await dashboardRepo.getDashboardSummary();
-      } catch (e) {
-        debugPrint('DashboardRepository error (non-critical): $e');
-      }
-
       if (!mounted) return;
       setState(() {
         _plants = plants;
         _unresolvedIssues = issues;
-        _summary = summary;
         _isLoading = false;
       });
+
+      // Start dashboard-summary fetch + polling via the cubit.
+      unawaited(_homeCubit.loadDashboard());
     } catch (e) {
       // PlantRepository failure is critical — show error.
       if (!mounted) return;
@@ -97,11 +122,54 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     if (_error != null) {
       return Center(
-        child: Text(
-          _error!,
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 16, color: Colors.red),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              _error!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 16, color: Colors.red),
+            ),
+            const SizedBox(height: 16),
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _isLoading = true;
+                  _error = null;
+                });
+                WidgetsBinding.instance
+                    .addPostFrameCallback((_) => _loadData());
+              },
+              child: const Text('Retry'),
+            ),
+          ],
         ),
+      );
+    }
+
+    final cubitState = _homeCubit.state;
+
+    // Determine which summary (and which text) to show.
+    DashboardSummary summary;
+    if (cubitState is HomeLoaded) {
+      summary = cubitState.summary;
+    } else {
+      summary = DashboardSummary(
+        aiSummaryText: null,
+        weatherChips: const [],
+        generatedAt: DateTime.utc(2020),
+      );
+    }
+
+    // For fallback / exception-exhausted case, override the summary text.
+    final bool showFallback = cubitState is HomeSummaryFallback ||
+        (cubitState is HomeLoaded && cubitState.summaryFallback);
+    if (showFallback) {
+      summary = DashboardSummary(
+        aiSummaryText:
+            'Your garden summary is being prepared — check back in a moment.',
+        weatherChips: summary.weatherChips,
+        generatedAt: summary.generatedAt,
       );
     }
 
@@ -125,7 +193,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          DashboardHeader(summary: _summary),
+          DashboardHeader(summary: summary),
           if (mostRecentIssue != null)
             AlertCard(entry: mostRecentIssue, plantNickname: issueNickname!),
           const SizedBox(height: 16),

@@ -6,37 +6,15 @@ Task: 3.1 (unit tests for enums and validate_enum)
 """
 import sys
 import os
-from types import ModuleType
-from unittest.mock import MagicMock
-
-# ---------------------------------------------------------------------------
-# Stub out src.api.errors so enums.py can be imported before errors.py lands
-# ---------------------------------------------------------------------------
-errors_stub = ModuleType("src.api.errors")
-
-
-class _ApiError(Exception):
-    """Minimal stub matching the real ApiError(status_code, error, message)."""
-
-    def __init__(self, status_code: int, error: str, message: str):
-        self.status_code = status_code
-        self.error = error
-        self.message = message
-
-
-errors_stub.ApiError = _ApiError
-
-# Register the stub at every path the import might use
-for _name in ("src.api.errors", "api.errors"):
-    sys.modules[_name] = errors_stub
-
-# Make sure the src/ package root is on the path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from api.enums import (
+# Make sure src/ is importable via the standard path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from src.api.errors import ApiError as _ApiError  # use the real ApiError
+from src.api.enums import (
     ActionType,
     Severity,
     LoggedBy,

@@ -227,8 +227,9 @@ class MockCareInstructionRepository implements CareInstructionRepository {
 
   @override
   Future<List<CareInstruction>> getInstructionsForPlant(
-    String instanceId,
-  ) async {
+    String instanceId, {
+    String? sourceTypeFilter,
+  }) async {
     final speciesId = _instanceToSpecies[instanceId];
     if (speciesId == null) {
       throw Exception('Unknown plant instance: $instanceId');
