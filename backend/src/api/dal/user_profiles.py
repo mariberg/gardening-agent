@@ -5,8 +5,6 @@ import logging
 from typing import Optional
 
 import boto3
-from boto3.dynamodb.conditions import Attr
-
 logger = logging.getLogger(__name__)
 
 _table = None
@@ -20,27 +18,13 @@ def _get_table():
     return _table
 
 
-def get_profile_by_sub(sub: str) -> Optional[dict]:
-    """Look up a UserProfile by Cognito sub claim (used in auth middleware).
-
-    Scans with a FilterExpression — acceptable because UserProfiles is small
-    (<500 users at prototype scale) and this is the auth hot path.
-
-    Returns the first matching profile dict, or None if not found.
-    """
-    table = _get_table()
-    resp = table.scan(
-        FilterExpression=Attr("cognito_sub").eq(sub),
-        Limit=1,
-    )
-    items = resp.get("Items", [])
-    return items[0] if items else None
-
-
 def get_profile(user_id: str) -> Optional[dict]:
-    """Retrieve a UserProfile by user_id (primary key lookup).
+    """Retrieve a UserProfile by user_id (primary key = Cognito sub).
 
+    Single GetItem; used by the auth middleware and /users/me routes.
     Returns the profile dict, or None if not found.
+
+    Requirements: 4.2, 4.3
     """
     table = _get_table()
     resp = table.get_item(Key={"user_id": user_id})

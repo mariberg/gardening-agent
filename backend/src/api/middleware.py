@@ -20,7 +20,11 @@ def require_garden(fn: Callable) -> Callable:
         ApiError(401, "invalid_sub"): when the sub claim is absent or whitespace.
         ApiError(401, "no_profile"): when no UserProfiles record exists for the sub.
 
-    Requirements: 1.3, 1.4
+    ``garden_id`` and ``user_id`` always come from the token/profile and
+    overwrite any same-named kwargs (e.g. path params), so they can never be
+    supplied by the client via body, query string or path.
+
+    Requirements: 4.3, 4.4, 4.5, 4.6
     """
 
     @functools.wraps(fn)
@@ -28,7 +32,7 @@ def require_garden(fn: Callable) -> Callable:
         # Lazy import to avoid circular dependency with router.py
         from src.api.router import app  # noqa: PLC0415
 
-        from src.api.dal.user_profiles import get_profile_by_sub  # noqa: PLC0415
+        from src.api.dal.user_profiles import get_profile  # noqa: PLC0415
 
         # Extract sub claim from API Gateway authorizer context
         try:
@@ -40,7 +44,7 @@ def require_garden(fn: Callable) -> Callable:
         if not sub:
             raise ApiError(401, "invalid_sub", "Token sub claim is missing.")
 
-        profile = get_profile_by_sub(sub)
+        profile = get_profile(sub)
         if not profile:
             raise ApiError(
                 401,
@@ -49,7 +53,7 @@ def require_garden(fn: Callable) -> Callable:
             )
 
         kwargs["garden_id"] = profile["garden_id"]
-        kwargs["user_id"] = profile["user_id"]
+        kwargs["user_id"] = sub
         return fn(*args, **kwargs)
 
     return wrapper

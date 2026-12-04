@@ -5,18 +5,20 @@ Implements:
   GET  /api/v1/plants/{instance_id}/action-logs     (Req 5.1–5.6)
   POST /api/v1/plants/{instance_id}/action-logs     (Req 6.1–6.7)
   PATCH /api/v1/action-logs/{action_id}             (Req 7.1–7.5)
-  POST /api/v1/action-logs/{action_id}/chat         (Req 8.1–8.6)
+
+The async action-log chat routes (POST/GET/DELETE /action-logs/{id}/chat)
+live in routes/agent.py.
 """
 
-import uuid
 from datetime import datetime, timezone
 
 from aws_lambda_powertools.event_handler.api_gateway import Router
 
 from src.api.dal import garden_data
-from src.api.enums import ActionType, LoggedBy, Severity, validate_enum
+from src.api.enums import ActionType, LoggedBy, validate_enum
 from src.api.errors import ApiError
 from src.api.middleware import require_garden
+from src.api.services import garden_service
 
 router = Router()
 
@@ -72,6 +74,7 @@ def list_action_logs(garden_id: str, user_id: str) -> dict:
     date_filter = app.current_event.get_query_string_value("date")
 
     if type_filter:
+        type_filter = validate_enum("type", type_filter, ActionType)
         logs = [l for l in logs if l.get("action_type") == type_filter]
 
     if resolved_filter is not None:
@@ -168,60 +171,37 @@ def create_plant_action_log(instance_id: str, garden_id: str, user_id: str) -> d
 
     Required body field: action_type
     Optional body fields: title, notes, severity, logged_by, occurred_at,
-                          is_draft, image_refs, resolved
+                          is_draft, resolved
+    (image_refs is accepted but ignored until photo support exists; the
+    service always stores an empty list.)
 
-    Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7
+    Requirements: 7.2, 5.1
     """
     from src.api.router import app  # noqa: PLC0415
 
-    # Validate plant exists
-    plant = garden_data.get_plant(garden_id, instance_id)
-    if not plant:
-        raise ApiError(404, "not_found", f"Plant instance '{instance_id}' not found in this garden.")
-
     body = app.current_event.json_body or {}
 
-    # Required field: action_type
-    raw_action_type = body.get("action_type")
-    if not raw_action_type:
-        raise ApiError(400, "missing_field", "'action_type' is required.")
-    action_type = validate_enum("action_type", raw_action_type, ActionType)
-
-    # Optional validated enums
-    raw_severity = body.get("severity")
-    severity = validate_enum("severity", raw_severity, Severity) if raw_severity else None
-
-    raw_logged_by = body.get("logged_by")
-    logged_by = validate_enum("logged_by", raw_logged_by, LoggedBy) if raw_logged_by else None
-
-    # Generate IDs and timestamps
-    action_id = str(uuid.uuid4())
-    occurred_at = body.get("occurred_at") or datetime.now(timezone.utc).isoformat()
-
-    # Build the item
-    item = {
-        "action_type": action_type,
-        "title": body.get("title"),
-        "notes": body.get("notes"),
-        "severity": severity,
-        "logged_by": logged_by,
-        "is_draft": body.get("is_draft", False),
-        "image_refs": body.get("image_refs") or [],
-        "resolved": body.get("resolved", False),
-    }
-
-    garden_data.put_log(
-        garden_id=garden_id,
-        instance_id=instance_id,
-        occurred_at=occurred_at,
-        action_id=action_id,
-        item=item,
+    # Validation (plant ownership → 404, enums/timestamps/bools → 400), item
+    # format and the write are shared with the agent's create_action_log tool.
+    created = garden_service.create_action_log(
+        garden_id,
+        instance_id,
+        action_type=body.get("action_type"),
+        title=body.get("title"),
+        notes=body.get("notes"),
+        severity=body.get("severity"),
+        logged_by=body.get("logged_by") or LoggedBy.user.value,
+        occurred_at=body.get("occurred_at"),
+        is_draft=body.get("is_draft", False),
+        resolved=body.get("resolved", False),
     )
 
-    response_item = dict(item)
-    response_item["action_id"] = action_id
-    response_item["instance_id"] = instance_id
-    response_item["occurred_at"] = occurred_at
+    response_item = {
+        **created.item,
+        "action_id": created.action_id,
+        "instance_id": created.instance_id,
+        "occurred_at": created.occurred_at,
+    }
 
     from aws_lambda_powertools.event_handler.api_gateway import Response  # noqa: PLC0415
     import json  # noqa: PLC0415
@@ -234,7 +214,7 @@ def create_plant_action_log(instance_id: str, garden_id: str, user_id: str) -> d
 
 
 # ---------------------------------------------------------------------------
-# 8.5 — PATCH /api/v1/action-logs/{action_id}  (Req 7.1–7.5)
+# PATCH /api/v1/action-logs/{action_id}  (port spec Req 7.4, 7.5)
 # ---------------------------------------------------------------------------
 
 @router.patch("/action-logs/<action_id>")
@@ -242,85 +222,24 @@ def create_plant_action_log(instance_id: str, garden_id: str, user_id: str) -> d
 def patch_action_log(action_id: str, garden_id: str, user_id: str) -> dict:
     """PATCH /api/v1/action-logs/{action_id} — update is_draft and/or image_refs.
 
-    Only accepts: is_draft, image_refs  (other fields are ignored).
+    Only is_draft and image_refs are passed through; any other body fields are
+    ignored. Validation (log not in garden → 404, non-bool is_draft or
+    non-string-list image_refs → 400, nothing to update → 400) lives in
+    garden_service.update_action_log.
 
-    Requirements: 7.1, 7.2, 7.3, 7.4, 7.5
+    Requirements: 7.4, 7.5
     """
     from src.api.router import app  # noqa: PLC0415
 
-    # Find the log item by scanning all logs for this garden
-    all_logs = garden_data.list_logs(garden_id)
-    item = next((l for l in all_logs if l.get("action_id") == action_id), None)
-    if not item:
-        raise ApiError(404, "not_found", f"Action log '{action_id}' not found in this garden.")
-
     body = app.current_event.json_body or {}
+    if not isinstance(body, dict):
+        raise ApiError(400, "invalid_body", "Request body must be a JSON object.")
 
-    # Accept only is_draft and image_refs
-    patch_fields = {}
+    kwargs = {}
     if "is_draft" in body:
-        patch_fields["is_draft"] = body["is_draft"]
+        kwargs["is_draft"] = body["is_draft"]
     if "image_refs" in body:
-        patch_fields["image_refs"] = body["image_refs"]
+        kwargs["image_refs"] = body["image_refs"]
 
-    if patch_fields:
-        garden_data.update_log_fields(garden_id, item["sort_key"], patch_fields)
-
-    # Re-fetch the updated item to return the authoritative state
-    updated_logs = garden_data.list_logs(garden_id)
-    updated_item = next((l for l in updated_logs if l.get("action_id") == action_id), None)
-    if not updated_item:
-        raise ApiError(404, "not_found", f"Action log '{action_id}' not found after update.")
-
-    return _build_log_response(updated_item)
-
-
-# ---------------------------------------------------------------------------
-# 8.7 — POST /api/v1/action-logs/{action_id}/chat  (Req 8.1–8.6)
-# ---------------------------------------------------------------------------
-
-@router.post("/action-logs/<action_id>/chat")
-@require_garden
-def chat_action_log(action_id: str, garden_id: str, user_id: str) -> dict:
-    """POST /api/v1/action-logs/{action_id}/chat — AI chat about an action log entry.
-
-    Required body field: message
-
-    Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.6
-    """
-    from src.api.router import app  # noqa: PLC0415
-
-    # Find the log
-    all_logs = garden_data.list_logs(garden_id)
-    action_log = next((l for l in all_logs if l.get("action_id") == action_id), None)
-    if not action_log:
-        raise ApiError(404, "not_found", f"Action log '{action_id}' not found in this garden.")
-
-    body = app.current_event.json_body or {}
-    message = body.get("message", "")
-    if not message or not str(message).strip():
-        raise ApiError(400, "missing_field", "'message' is required and must be non-empty.")
-
-    # Call AI agent via Bedrock
-    try:
-        import boto3
-        import json as _json
-        import os as _os
-
-        bedrock = boto3.client(
-            "bedrock-runtime",
-            region_name=_os.environ.get("BEDROCK_REGION", "eu-west-2"),
-        )
-        prompt = f"Action log context: {action_log.get('notes', '')}. User question: {message}"
-        response = bedrock.invoke_model(
-            modelId="amazon.nova-lite-v1:0",
-            body=_json.dumps({"messages": [{"role": "user", "content": [{"text": prompt}]}]}),
-            contentType="application/json",
-            accept="application/json",
-        )
-        body_bytes = _json.loads(response["body"].read())
-        reply_text = body_bytes["output"]["message"]["content"][0]["text"]
-    except Exception as exc:
-        raise ApiError(502, "ai_unavailable", "AI service is currently unavailable.") from exc
-
-    return {"reply": reply_text, "diagnosis_card": None}
+    updated = garden_service.update_action_log(garden_id, action_id, **kwargs)
+    return _build_log_response(updated)

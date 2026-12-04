@@ -1,0 +1,7 @@
+# Local test dependencies. Install into a virtualenv:
+#   python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+# Strands is stubbed in tests/conftest.py, so tests don't need it at runtime.
+pytest==9.1.1
+boto3==1.43.41
+aws-lambda-powertools==3.25.0
+hypothesis==6.156.1

@@ -31,3 +31,24 @@ def get_species(species_id: str) -> Optional[dict]:
     table = _get_table()
     resp = table.get_item(Key={"plant_id": species_id})
     return resp.get("Item")
+
+
+def list_species() -> list[dict]:
+    """List the species catalogue as [{plant_id, common_name}, ...].
+
+    Uses a Scan with a projection (the catalogue is small reference data) and
+    follows LastEvaluatedKey until the whole table has been read.
+    """
+    table = _get_table()
+    kwargs = {
+        "ProjectionExpression": "#pid, #cn",
+        "ExpressionAttributeNames": {"#pid": "plant_id", "#cn": "common_name"},
+    }
+    items: list[dict] = []
+    while True:
+        resp = table.scan(**kwargs)
+        items.extend(resp.get("Items", []))
+        last_key = resp.get("LastEvaluatedKey")
+        if not last_key:
+            return items
+        kwargs["ExclusiveStartKey"] = last_key

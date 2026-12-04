@@ -1,11 +1,25 @@
-"""Data access layer for the GardenData single-table DynamoDB design."""
+"""Data access layer for the GardenData DynamoDB table.
 
+Key scheme (partition key ``garden_id``, sort key ``sort_key``):
+  sort_key = GARDEN
+           | PLANT#<instance_id>
+           | LOG#<instance_id>#<occurred_at>#<action_id>
+           | PHOTO#<instance_id>#<taken_at>#<photo_id>
+           | ANALYSIS#<photo_id>
+           | DASHBOARD
+           | CHAT#<action_id>
+"""
+
+import json
 import os
 import logging
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any, Optional
 
 import boto3
 from boto3.dynamodb.conditions import Key, Attr
+from botocore.exceptions import ClientError
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +32,51 @@ def _get_table():
         table_name = os.environ.get("GARDEN_DATA_TABLE_NAME", "GardenData-dev")
         _table = boto3.resource("dynamodb").Table(table_name)
     return _table
+
+
+def _build_set_update(fields: dict) -> tuple[str, dict, dict]:
+    """Build a SET UpdateExpression with placeholder names/values for ``fields``."""
+    update_expr = "SET " + ", ".join(f"#f_{k} = :v_{k}" for k in fields)
+    expr_names = {f"#f_{k}": k for k in fields}
+    expr_vals = {f":v_{k}": v for k, v in fields.items()}
+    return update_expr, expr_names, expr_vals
+
+
+# ---------------------------------------------------------------------------
+# Garden Record (metadata + location)
+# ---------------------------------------------------------------------------
+
+def get_garden_metadata(garden_id: str) -> Optional[dict]:
+    """Get the Garden_Record (name, owner, latitude, longitude, city)."""
+    table = _get_table()
+    resp = table.get_item(Key={"garden_id": garden_id, "sort_key": "GARDEN"})
+    return resp.get("Item")
+
+
+def update_garden_location(
+    garden_id: str,
+    latitude: float,
+    longitude: float,
+    city: Optional[str] = None,
+) -> None:
+    """Set the garden's location on the Garden_Record.
+
+    Coordinates are stored as Decimal (DynamoDB does not accept floats).
+    ``city`` is only written when provided.
+    """
+    fields: dict = {
+        "latitude": Decimal(str(latitude)),
+        "longitude": Decimal(str(longitude)),
+    }
+    if city is not None:
+        fields["city"] = city
+    update_expr, expr_names, expr_vals = _build_set_update(fields)
+    _get_table().update_item(
+        Key={"garden_id": garden_id, "sort_key": "GARDEN"},
+        UpdateExpression=update_expr,
+        ExpressionAttributeNames=expr_names,
+        ExpressionAttributeValues=expr_vals,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -43,6 +102,30 @@ def get_plant(garden_id: str, instance_id: str) -> Optional[dict]:
         Key={"garden_id": garden_id, "sort_key": f"PLANT#{instance_id}"}
     )
     return resp.get("Item")
+
+
+def put_plant(garden_id: str, instance_id: str, item: dict) -> None:
+    """Write a new plant instance to GardenData."""
+    table = _get_table()
+    item = dict(item)
+    item["garden_id"] = garden_id
+    item["sort_key"] = f"PLANT#{instance_id}"
+    item["entity_type"] = "plant"
+    item["instance_id"] = instance_id
+    table.put_item(Item=item)
+
+
+def update_plant_fields(garden_id: str, instance_id: str, fields: dict) -> None:
+    """Update specific fields on an existing plant instance using UpdateItem."""
+    if not fields:
+        return
+    update_expr, expr_names, expr_vals = _build_set_update(fields)
+    _get_table().update_item(
+        Key={"garden_id": garden_id, "sort_key": f"PLANT#{instance_id}"},
+        UpdateExpression=update_expr,
+        ExpressionAttributeNames=expr_names,
+        ExpressionAttributeValues=expr_vals,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -127,16 +210,40 @@ def update_log_fields(garden_id: str, sort_key: str, fields: dict) -> None:
     """Update specific fields on an existing action log item using UpdateItem."""
     if not fields:
         return
-    table = _get_table()
-    update_expr = "SET " + ", ".join(f"#f_{k} = :v_{k}" for k in fields)
-    expr_names = {f"#f_{k}": k for k in fields}
-    expr_vals = {f":v_{k}": v for k, v in fields.items()}
-    table.update_item(
+    update_expr, expr_names, expr_vals = _build_set_update(fields)
+    _get_table().update_item(
         Key={"garden_id": garden_id, "sort_key": sort_key},
         UpdateExpression=update_expr,
         ExpressionAttributeNames=expr_names,
         ExpressionAttributeValues=expr_vals,
     )
+
+
+def get_log_by_id(garden_id: str, action_id: str) -> Optional[dict]:
+    """Find an action log by action_id within a garden.
+
+    The sort key encodes instance_id and occurred_at (unknown here), so this
+    queries ``begins_with LOG#`` and filters on action_id, following
+    LastEvaluatedKey because DynamoDB applies filters per 1 MB page.
+    Acceptable at prototype scale; a GSI on action_id would avoid the scan
+    of the garden's logs.
+    """
+    table = _get_table()
+    kwargs = {
+        "KeyConditionExpression": (
+            Key("garden_id").eq(garden_id) & Key("sort_key").begins_with("LOG#")
+        ),
+        "FilterExpression": Attr("action_id").eq(action_id),
+    }
+    while True:
+        resp = table.query(**kwargs)
+        items = resp.get("Items", [])
+        if items:
+            return items[0]
+        last_key = resp.get("LastEvaluatedKey")
+        if not last_key:
+            return None
+        kwargs["ExclusiveStartKey"] = last_key
 
 
 # ---------------------------------------------------------------------------
@@ -158,6 +265,222 @@ def put_dashboard_summary(garden_id: str, item: dict) -> None:
     item["sort_key"] = "DASHBOARD"
     item["entity_type"] = "dashboard"
     table.put_item(Item=item)
+
+
+# ---------------------------------------------------------------------------
+# Chat Threads (one per action log, sort_key = CHAT#<action_id>)
+#
+# Failure signalling:
+#   * start_turn / complete_turn / fail_turn return ``False`` when their
+#     condition expression fails (a fresh turn is already pending, or the
+#     thread's current turn_id no longer matches). Routes map a False from
+#     start_turn to 409 ``turn_in_progress``; the worker treats False from
+#     complete/fail as "superseded" and drops its result.
+#   * complete_turn raises ``ChatItemTooLargeError`` when DynamoDB rejects the
+#     item for exceeding the 400 KB limit, so the runner can retry with
+#     trimmed history. Any other ClientError propagates unchanged.
+# ---------------------------------------------------------------------------
+
+TURN_PENDING = "pending"
+TURN_DONE = "done"
+TURN_ERROR = "error"
+
+#: A pending turn older than this is considered abandoned.
+STALE_TURN_AFTER = timedelta(minutes=5)
+
+
+class ChatItemTooLargeError(Exception):
+    """The chat thread item would exceed DynamoDB's item size limit."""
+
+
+def _chat_key(garden_id: str, action_id: str) -> dict:
+    return {"garden_id": garden_id, "sort_key": f"CHAT#{action_id}"}
+
+
+def _iso_utc(dt: datetime) -> str:
+    """Fixed-width ISO 8601 UTC (``YYYY-MM-DDTHH:MM:SSZ``) so string comparison is chronological."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _now_iso() -> str:
+    return _iso_utc(datetime.now(timezone.utc))
+
+
+def _to_dynamo(value: Any) -> Any:
+    """Convert floats to Decimal (boto3 rejects floats) via a JSON round-trip."""
+    return json.loads(json.dumps(value), parse_float=Decimal)
+
+
+def _from_dynamo(value: Any) -> Any:
+    """Convert Decimals back to int/float so messages are JSON-serialisable."""
+    if isinstance(value, list):
+        return [_from_dynamo(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _from_dynamo(v) for k, v in value.items()}
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    return value
+
+
+def _is_condition_failure(exc: ClientError) -> bool:
+    return exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
+
+
+def _is_item_too_large(exc: ClientError) -> bool:
+    err = exc.response.get("Error", {})
+    return (
+        err.get("Code") == "ValidationException"
+        and "size" in err.get("Message", "").lower()
+    )
+
+
+def get_chat_thread(garden_id: str, action_id: str) -> Optional[dict]:
+    """Get the Chat_Thread for an action log, or None if no chat has started."""
+    resp = _get_table().get_item(Key=_chat_key(garden_id, action_id))
+    item = resp.get("Item")
+    if item is None:
+        return None
+    if "messages" in item:
+        item["messages"] = _from_dynamo(item["messages"])
+    return item
+
+
+def start_turn(
+    garden_id: str, action_id: str, turn_id: str, message: str, now: datetime
+) -> bool:
+    """Record a new pending turn on the thread, creating the thread if needed.
+
+    Succeeds unless a turn is pending and started less than 5 minutes before
+    ``now``. Returns True if the turn was started, False if one is in progress.
+    Existing ``messages`` are preserved; the previous turn's reply/error is cleared.
+    """
+    now_iso = _iso_utc(now)
+    stale_cutoff = _iso_utc(now - STALE_TURN_AFTER)
+    try:
+        _get_table().update_item(
+            Key=_chat_key(garden_id, action_id),
+            UpdateExpression=(
+                "SET #entity_type = :entity_type, #action_id = :action_id, "
+                "#messages = if_not_exists(#messages, :empty), "
+                "#turn_id = :tid, #turn_status = :pending, "
+                "#turn_started_at = :now, #turn_message = :message, #updated_at = :now "
+                "REMOVE #turn_reply, #turn_error"
+            ),
+            ConditionExpression=(
+                "attribute_not_exists(#turn_status) OR #turn_status <> :pending "
+                "OR #turn_started_at < :stale_cutoff"
+            ),
+            ExpressionAttributeNames={
+                "#entity_type": "entity_type",
+                "#action_id": "action_id",
+                "#messages": "messages",
+                "#turn_id": "turn_id",
+                "#turn_status": "turn_status",
+                "#turn_started_at": "turn_started_at",
+                "#turn_message": "turn_message",
+                "#turn_reply": "turn_reply",
+                "#turn_error": "turn_error",
+                "#updated_at": "updated_at",
+            },
+            ExpressionAttributeValues={
+                ":entity_type": "chat_thread",
+                ":action_id": action_id,
+                ":empty": [],
+                ":tid": turn_id,
+                ":pending": TURN_PENDING,
+                ":now": now_iso,
+                ":message": message,
+                ":stale_cutoff": stale_cutoff,
+            },
+        )
+    except ClientError as exc:
+        if _is_condition_failure(exc):
+            return False
+        raise
+    return True
+
+
+def complete_turn(
+    garden_id: str, action_id: str, turn_id: str, messages: list, reply: str
+) -> bool:
+    """Save the updated conversation and reply, marking the turn done.
+
+    Only applies if ``turn_id`` is still the thread's current turn; returns
+    False otherwise (stale worker). Raises ChatItemTooLargeError if the item
+    would exceed DynamoDB's size limit.
+    """
+    try:
+        _get_table().update_item(
+            Key=_chat_key(garden_id, action_id),
+            UpdateExpression=(
+                "SET #messages = :messages, #turn_status = :done, "
+                "#turn_reply = :reply, #updated_at = :now REMOVE #turn_error"
+            ),
+            ConditionExpression="#turn_id = :tid",
+            ExpressionAttributeNames={
+                "#messages": "messages",
+                "#turn_status": "turn_status",
+                "#turn_reply": "turn_reply",
+                "#turn_error": "turn_error",
+                "#turn_id": "turn_id",
+                "#updated_at": "updated_at",
+            },
+            ExpressionAttributeValues={
+                ":messages": _to_dynamo(messages),
+                ":done": TURN_DONE,
+                ":reply": reply,
+                ":tid": turn_id,
+                ":now": _now_iso(),
+            },
+        )
+    except ClientError as exc:
+        if _is_condition_failure(exc):
+            return False
+        if _is_item_too_large(exc):
+            raise ChatItemTooLargeError(str(exc)) from exc
+        raise
+    return True
+
+
+def fail_turn(garden_id: str, action_id: str, turn_id: str, error: str) -> bool:
+    """Mark the turn as error with a user-safe message. History is untouched.
+
+    Returns False if ``turn_id`` is no longer the thread's current turn.
+    """
+    try:
+        _get_table().update_item(
+            Key=_chat_key(garden_id, action_id),
+            UpdateExpression=(
+                "SET #turn_status = :error_status, #turn_error = :error, #updated_at = :now "
+                "REMOVE #turn_reply"
+            ),
+            ConditionExpression="#turn_id = :tid",
+            ExpressionAttributeNames={
+                "#turn_status": "turn_status",
+                "#turn_error": "turn_error",
+                "#turn_reply": "turn_reply",
+                "#turn_id": "turn_id",
+                "#updated_at": "updated_at",
+            },
+            ExpressionAttributeValues={
+                ":error_status": TURN_ERROR,
+                ":error": error,
+                ":tid": turn_id,
+                ":now": _now_iso(),
+            },
+        )
+    except ClientError as exc:
+        if _is_condition_failure(exc):
+            return False
+        raise
+    return True
+
+
+def delete_chat_thread(garden_id: str, action_id: str) -> None:
+    """Delete an action log's Chat_Thread. Idempotent."""
+    _get_table().delete_item(Key=_chat_key(garden_id, action_id))
 
 
 # ---------------------------------------------------------------------------

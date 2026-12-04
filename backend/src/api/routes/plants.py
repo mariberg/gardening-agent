@@ -1,10 +1,18 @@
-"""Plant route handlers for GET /api/v1/plants and GET /api/v1/plants/{instance_id}."""
+"""Plant route handlers.
 
-from aws_lambda_powertools.event_handler.api_gateway import Router
+  GET  /api/v1/plants               — list all plants
+  POST /api/v1/plants               — add a new plant (via garden_service)
+  GET  /api/v1/plants/{instance_id} — get a single plant
+"""
 
+import json
+
+from aws_lambda_powertools.event_handler.api_gateway import Response, Router
+
+from src.api.dal import garden_data, species
 from src.api.errors import ApiError
 from src.api.middleware import require_garden
-from src.api.dal import garden_data, species
+from src.api.services import garden_service
 
 router = Router()
 
@@ -76,6 +84,42 @@ def list_plants(garden_id: str, user_id: str) -> dict:
         result.append(_build_plant_response(plant, species_data))
 
     return {"plants": result}
+
+
+@router.post("/plants")
+@require_garden
+def create_plant(garden_id: str, user_id: str) -> Response:
+    """POST /api/v1/plants — add a new plant to the garden.
+
+    Required body fields: species_id (plant#<name>), nickname
+    Optional body fields: emoji, garden_location, planted_at
+
+    Requirements: 7.1, 5.1
+    """
+    from src.api.router import app  # noqa: PLC0415
+
+    body = app.current_event.json_body or {}
+
+    # Validation, item format and the write are shared with the agent's
+    # add_plant tool. Invalid input raises ApiError → 4xx via the router.
+    created = garden_service.create_plant(
+        garden_id,
+        species_id=body.get("species_id"),
+        nickname=body.get("nickname"),
+        emoji=body.get("emoji"),
+        garden_location=body.get("garden_location"),
+        planted_at=body.get("planted_at"),
+    )
+
+    response_body = _build_plant_response(
+        {**created.item, "instance_id": created.instance_id},
+        created.species,
+    )
+    return Response(
+        status_code=201,
+        content_type="application/json",
+        body=json.dumps(response_body),
+    )
 
 
 @router.get("/plants/<instance_id>")

@@ -2,11 +2,11 @@
 
 import os
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 import boto3
-from boto3.dynamodb.conditions import Key, Attr
+from boto3.dynamodb.conditions import Key
 
 logger = logging.getLogger(__name__)
 
@@ -21,54 +21,101 @@ def _get_table():
     return _table
 
 
+DUE_LOOKBACK_DAYS = 30
+
+
+def _sort_key(scheduled_date: str, instance_id: str) -> str:
+    return f"{scheduled_date}#{instance_id}"
+
+
+def _ttl_for(scheduled_date: str) -> int:
+    """Epoch seconds for 00:00:00 UTC two days after ``scheduled_date``.
+
+    That instant is the end of ``scheduled_date`` (midnight UTC at the start
+    of the following day) plus one day. Example: "2026-05-16" ->
+    2026-05-18T00:00:00Z.
+    """
+    d = date.fromisoformat(scheduled_date) + timedelta(days=2)
+    return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
+
+
 def list_due(garden_id: str, today_str: str) -> list[dict]:
     """Return today's watering tasks plus any incomplete overdue tasks.
 
-    Queries:
-    1. All tasks for today: SK begins_with "<today>#"
-    2. All tasks for the last 30 days that are still incomplete (overdue).
+    Runs ONE key-range Query (following pagination):
+        garden_id = :g AND scheduled_date_instance_id
+            BETWEEN "<today-30>#" AND "<today>#\\uffff"
+    and then keeps every item scheduled for today (completed or not) plus
+    earlier items whose ``completed`` attribute is ``False``.
 
     Args:
         garden_id: The resolved garden ID.
         today_str: ISO date string for today, e.g. "2026-05-16".
-
-    Returns a flat list of WateringTask dicts, deduplicated by
-    scheduled_date_instance_id (today items take precedence).
     """
     table = _get_table()
-
-    # 1. Today's tasks (both completed and incomplete)
-    today_resp = table.query(
-        KeyConditionExpression=(
-            Key("garden_id").eq(garden_id)
-            & Key("scheduled_date_instance_id").begins_with(f"{today_str}#")
-        )
-    )
-    today_items = today_resp.get("Items", [])
-
-    # 2. Overdue incomplete tasks (scheduled_date < today)
-    # Query the last 30 days to bound the scan; TTL should have expired older items.
-    overdue_items: list[dict] = []
     today_date = date.fromisoformat(today_str)
-    for days_back in range(1, 31):
-        past_date = (today_date - timedelta(days=days_back)).isoformat()
-        past_resp = table.query(
-            KeyConditionExpression=(
-                Key("garden_id").eq(garden_id)
-                & Key("scheduled_date_instance_id").begins_with(f"{past_date}#")
-            ),
-            FilterExpression=Attr("completed").eq(False),
+    from_date = (today_date - timedelta(days=DUE_LOOKBACK_DAYS)).isoformat()
+    today_prefix = f"{today_str}#"
+
+    query_kwargs: dict = {
+        "KeyConditionExpression": (
+            Key("garden_id").eq(garden_id)
+            & Key("scheduled_date_instance_id").between(
+                f"{from_date}#", f"{today_str}#\uffff"
+            )
         )
-        overdue_items.extend(past_resp.get("Items", []))
+    }
 
-    # Deduplicate: use SK as key, today items take precedence
-    seen: dict[str, dict] = {}
-    for item in today_items + overdue_items:
-        sk = item.get("scheduled_date_instance_id", "")
-        if sk not in seen:
-            seen[sk] = item
+    result: list[dict] = []
+    while True:
+        resp = table.query(**query_kwargs)
+        for item in resp.get("Items", []):
+            sk = item.get("scheduled_date_instance_id", "")
+            if sk.startswith(today_prefix) or item.get("completed") is False:
+                result.append(item)
+        last_key = resp.get("LastEvaluatedKey")
+        if not last_key:
+            break
+        query_kwargs["ExclusiveStartKey"] = last_key
+    return result
 
-    return list(seen.values())
+
+def put_tasks(garden_id: str, tasks: list[dict]) -> list[dict]:
+    """Write watering tasks with ``batch_writer``; returns the written items.
+
+    Input task shape (built by ``garden_service.save_watering_tasks``)::
+
+        {
+            "scheduled_date": "YYYY-MM-DD",   # required
+            "instance_id": str,               # required
+            "plant_nickname": str,            # optional, default ""
+            "watering_notes": str,            # optional, default ""
+        }
+
+    Each item is keyed ``<scheduled_date>#<instance_id>``, so saving the same
+    task again overwrites the existing item (and resets ``completed`` to
+    False). ``ttl`` is computed by ``_ttl_for``. Validation of ownership and
+    field values is the service layer's job.
+    """
+    table = _get_table()
+    items = [
+        {
+            "garden_id": garden_id,
+            "scheduled_date_instance_id": _sort_key(t["scheduled_date"], t["instance_id"]),
+            "instance_id": t["instance_id"],
+            "plant_nickname": t.get("plant_nickname") or "",
+            "watering_notes": t.get("watering_notes") or "",
+            "completed": False,
+            "ttl": _ttl_for(t["scheduled_date"]),
+        }
+        for t in tasks
+    ]
+    if not items:
+        return []
+    with table.batch_writer(overwrite_by_pkeys=["garden_id", "scheduled_date_instance_id"]) as batch:
+        for item in items:
+            batch.put_item(Item=item)
+    return items
 
 
 def mark_completed(

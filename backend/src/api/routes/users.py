@@ -1,6 +1,14 @@
-"""User route handlers for GET/PATCH /api/v1/users/me and GET /api/v1/users/me/stats."""
+"""User route handlers for GET/PATCH /api/v1/users/me and GET /api/v1/users/me/stats.
+
+Identity (``garden_id``, ``user_id``) always comes from ``require_garden``.
+The display name lives on the User_Profile; the location lives on the
+Garden_Record (GardenData, ``sort_key = "GARDEN"``), never on the profile.
+"""
 
 import logging
+import math
+from decimal import Decimal
+from typing import Any, Optional
 
 from aws_lambda_powertools.event_handler.api_gateway import Router
 
@@ -13,18 +21,65 @@ logger = logging.getLogger(__name__)
 router = Router()
 
 
-def _build_user_response(profile: dict) -> dict:
-    """Build the canonical user response shape from a UserProfile record."""
+def _to_float(value: Any) -> Optional[float]:
+    """Convert a DynamoDB Decimal (or number) to float for JSON output."""
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return float(value)
+    return value
+
+
+def _build_user_response(profile: dict, garden: Optional[dict]) -> dict:
+    """Build the canonical user response shape.
+
+    Name/email/created_at come from the User_Profile; location comes from the
+    Garden_Record. The shape is unchanged from the original contract.
+    """
+    garden = garden or {}
     return {
         "user_id": profile["user_id"],
         "name": profile.get("display_name"),
         "email": profile.get("email"),
         "location": {
-            "latitude": profile.get("latitude"),
-            "longitude": profile.get("longitude"),
+            "latitude": _to_float(garden.get("latitude")),
+            "longitude": _to_float(garden.get("longitude")),
         },
         "created_at": profile.get("created_at"),
     }
+
+
+def _parse_coordinate(value: Any, field: str, limit: float) -> float:
+    """Validate a latitude/longitude value: a finite number within ±limit."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ApiError(400, "validation_error", f"'location.{field}' must be a number.")
+    number = float(value)
+    if not math.isfinite(number) or not -limit <= number <= limit:
+        raise ApiError(
+            400,
+            "validation_error",
+            f"'location.{field}' must be between -{limit:g} and {limit:g}.",
+        )
+    return number
+
+
+def _parse_location(location: Any) -> tuple[float, float, Optional[str]]:
+    """Validate the PATCH ``location`` object. Rejects rather than corrects."""
+    if not isinstance(location, dict):
+        raise ApiError(
+            400,
+            "validation_error",
+            "'location' must be an object with 'latitude' and 'longitude'.",
+        )
+    latitude = _parse_coordinate(location.get("latitude"), "latitude", 90)
+    longitude = _parse_coordinate(location.get("longitude"), "longitude", 180)
+
+    city = location.get("city")
+    if city is not None:
+        if not isinstance(city, str) or not city.strip():
+            raise ApiError(400, "validation_error", "'location.city' must be a non-empty string.")
+        city = city.strip()
+    return latitude, longitude, city
 
 
 @router.get("/users/me")
@@ -32,13 +87,15 @@ def _build_user_response(profile: dict) -> dict:
 def get_me(garden_id: str, user_id: str) -> dict:
     """GET /api/v1/users/me — return the current user's profile.
 
-    Requirements: 12.1, 12.2, 12.3
+    ``location`` is read from the Garden_Record of the resolved garden.
+
+    Requirements: 3.5, 9.1
     """
     profile = user_profiles.get_profile(user_id)
     if not profile:
         raise ApiError(404, "not_found", "User profile not found.")
 
-    return _build_user_response(profile)
+    return _build_user_response(profile, garden_data.get_garden_metadata(garden_id))
 
 
 @router.get("/users/me/stats")
@@ -46,7 +103,7 @@ def get_me(garden_id: str, user_id: str) -> dict:
 def get_me_stats(garden_id: str, user_id: str) -> dict:
     """GET /api/v1/users/me/stats — return garden-level statistics for the current user.
 
-    Requirements: 13.1, 13.2
+    Requirements: 9.1
     """
     plants = garden_data.list_plants(garden_id)
     total_plants = len(plants)
@@ -72,15 +129,19 @@ def get_me_stats(garden_id: str, user_id: str) -> dict:
 def patch_me(garden_id: str, user_id: str) -> dict:
     """PATCH /api/v1/users/me — partial update of the current user's profile.
 
-    Accepts optional fields: name (string) and location (dict with latitude/longitude).
-    At least one must be provided (Req 14.1). Only the supplied fields are written
-    to the database; other attributes are left unchanged (Req 14.2, 14.3).
+    - ``name`` (non-empty string) → ``display_name`` on the User_Profile.
+    - ``location`` ({latitude, longitude, city?}) → the Garden_Record.
 
-    Requirements: 14.1, 14.2, 14.3, 14.4, 14.5
+    At least one must be provided. All input is validated before any write.
+    Returns the same shape as GET /users/me.
+
+    Requirements: 3.4, 9.1, 9.2, 9.3
     """
     from src.api.router import app  # noqa: PLC0415
 
     body = app.current_event.json_body or {}
+    if not isinstance(body, dict):
+        raise ApiError(400, "validation_error", "Request body must be a JSON object.")
 
     name = body.get("name")
     location = body.get("location")
@@ -92,24 +153,23 @@ def patch_me(garden_id: str, user_id: str) -> dict:
             "At least one of 'name' or 'location' must be provided.",
         )
 
-    fields: dict = {}
+    # Validate everything first so an invalid field causes no partial write.
+    if name is not None:
+        if not isinstance(name, str) or not name.strip():
+            raise ApiError(400, "validation_error", "'name' must be a non-empty string.")
+        name = name.strip()
+
+    parsed_location = _parse_location(location) if location is not None else None
 
     if name is not None:
-        fields["display_name"] = name
+        user_profiles.update_profile(user_id, {"display_name": name})
 
-    if location is not None:
-        # location may arrive as a dict or, in edge cases, a string — handle both
-        if isinstance(location, dict):
-            fields["latitude"] = location.get("latitude")
-            fields["longitude"] = location.get("longitude")
-        else:
-            # Treat a non-dict location as a raw string stored under "location"
-            fields["location"] = location
-
-    user_profiles.update_profile(user_id, fields)
+    if parsed_location is not None:
+        latitude, longitude, city = parsed_location
+        garden_data.update_garden_location(garden_id, latitude, longitude, city)
 
     updated_profile = user_profiles.get_profile(user_id)
     if not updated_profile:
         raise ApiError(404, "not_found", "User profile not found after update.")
 
-    return _build_user_response(updated_profile)
+    return _build_user_response(updated_profile, garden_data.get_garden_metadata(garden_id))

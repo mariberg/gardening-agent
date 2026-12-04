@@ -1,3 +1,5 @@
+# agent.py creates a watering schedule based on weather conditions
+
 import boto3
 import logging
 import os

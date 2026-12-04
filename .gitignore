@@ -99,3 +99,6 @@ dist/
 # Environment files
 .env
 .env.local
+# Lambda build artefacts (from strands-agent-lambda-dynamodb)
+package/
+function.zip

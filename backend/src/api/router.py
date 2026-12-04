@@ -72,80 +72,60 @@ def _get_request_id() -> str:
 # itself imports `app` from this module.
 
 def _register_routes():
+    # uploads and photos are out of scope for this port: the modules stay in
+    # the repo but are intentionally not registered (Req 12.1).
     from src.api.routes import (  # noqa: PLC0415
         plants,
         action_logs,
         watering,
         dashboard,
         users,
-        uploads,
-        photos,
         care_instructions,
         agent,
     )
     prefix = "/api/v1"
-    app.include_router(plants.router, prefix=prefix)
-    app.include_router(action_logs.router, prefix=prefix)
-    app.include_router(watering.router, prefix=prefix)
-    app.include_router(dashboard.router, prefix=prefix)
-    app.include_router(users.router, prefix=prefix)
-    app.include_router(uploads.router, prefix=prefix)
-    app.include_router(photos.router, prefix=prefix)
-    app.include_router(care_instructions.router, prefix=prefix)
-    app.include_router(agent.router, prefix=prefix)
-
-
+    for module in (plants, action_logs, watering, dashboard, users, care_instructions, agent):
+        app.include_router(module.router, prefix=prefix)
 _register_routes()
-
-
 # ---------------------------------------------------------------------------
 # Async task dispatcher — called when event contains "async_task" key
 # ---------------------------------------------------------------------------
-
 def handle_async_task(payload: dict[str, Any]) -> dict:
-    """Route an async task payload to the appropriate AI agent logic.
-
+    """Route an async task payload to the appropriate agent runner.
     This is the entry point for fire-and-forget Lambda self-invocations
-    triggered by trigger_async().
+    triggered by trigger_async(). Unknown actions are logged and ignored.
     """
     action = payload.get("action", "")
     logger.info("Handling async task: action=%s", action)
-
-    # Stub dispatcher — individual actions will be implemented in wave 4+
-    if action == "session_open":
-        _handle_session_open(payload)
-    elif action == "analyse_photo":
-        _handle_analyse_photo(payload)
-    elif action == "recalculate_watering":
-        _handle_recalculate_watering(payload)
-    elif action == "review_care_instruction":
-        _handle_review_care_instruction(payload)
-    else:
+    handler = _ASYNC_HANDLERS.get(action)
+    if handler is None:
         logger.warning("Unknown async task action: %s", action)
-
+    else:
+        handler(payload)
     return {"status": "ok"}
-
-
 def _handle_session_open(payload: dict) -> None:
-    """Stub: refresh dashboard summary and recalculate watering schedules."""
-    logger.info("session_open stub: garden_id=%s", payload.get("garden_id"))
-
-
-def _handle_analyse_photo(payload: dict) -> None:
-    """Stub: run AI photo analysis and store result in GardenData."""
-    logger.info("analyse_photo stub: photo_id=%s", payload.get("photo_id"))
-
-
-def _handle_recalculate_watering(payload: dict) -> None:
-    """Stub: recalculate next_watering_date for affected plant instances."""
-    logger.info("recalculate_watering stub: instance_ids=%s", payload.get("instance_ids"))
-
-
+    """Refresh dashboard summary and watering tasks via the session-open agent."""
+    from src.api import agent_runner  # noqa: PLC0415  (lazy: heavy strands import)
+    agent_runner.run_session_open(payload.get("garden_id"))
+def _handle_chat_turn(payload: dict) -> None:
+    """Run one async action-log chat turn."""
+    from src.api import agent_runner  # noqa: PLC0415
+    runner = getattr(agent_runner, "run_log_chat_turn", None)
+    if runner is None:
+        logger.error("chat_turn received but run_log_chat_turn is not available")
+        return
+    runner(payload.get("garden_id"), payload.get("action_id"), payload.get("turn_id"))
 def _handle_review_care_instruction(payload: dict) -> None:
-    """Stub: AI review of a newly submitted care instruction."""
-    logger.info("review_care_instruction stub: instruction_id=%s", payload.get("instruction_id"))
-
-
+    """Placeholder: AI review of a submitted care instruction is not implemented yet."""
+    logger.info(
+        "review_care_instruction received (placeholder): instruction_id=%s",
+        payload.get("instruction_id"),
+    )
+_ASYNC_HANDLERS = {
+    "session_open": _handle_session_open,
+    "chat_turn": _handle_chat_turn,
+    "review_care_instruction": _handle_review_care_instruction,
+}
 # ---------------------------------------------------------------------------
 # Lambda entry point
 # ---------------------------------------------------------------------------
