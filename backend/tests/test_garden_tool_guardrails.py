@@ -68,6 +68,9 @@ GARDEN_TOOLS = [
     ar.save_dashboard_summary,
     ar.create_action_log,
     ar.add_plant,
+    ar.list_species,
+    ar.save_watering_tasks,
+    ar.get_watering_due,
 ]
 
 # The full parameter list of each tool is pinned. Adding any parameter fails a
@@ -76,10 +79,19 @@ EXPECTED_PARAMS = {
     "get_weather": set(),
     "get_garden_plants": set(),
     "get_recent_plant_logs": {"instance_id"},
-    "save_dashboard_summary": {"summary_text", "plant_highlights"},
+    "save_dashboard_summary": {"summary_text", "weather_chips", "plant_highlights"},
     "create_action_log": {"instance_id", "action_type", "notes", "title", "severity"},
     "add_plant": {"species_id", "nickname", "emoji", "garden_location"},
+    "list_species": set(),
+    "save_watering_tasks": {"tasks"},
+    "get_watering_due": set(),
+    "get_plant_species": {"species_id"},
 }
+
+# Every tool the model can be given. get_plant_species reads the shared species
+# catalogue (not garden data), so it isn't in GARDEN_TOOLS, but its schema is
+# still pinned: an identity field must not appear on *any* registered tool.
+ALL_AGENT_TOOLS = GARDEN_TOOLS + [ar.get_plant_species]
 
 # Names that would let the model choose or widen whose data it touches.
 FORBIDDEN_PARAMS = {"garden_id", "user_id", "owner_id", "authorized_garden", "override"}
@@ -90,9 +102,12 @@ VALID_ARGS = {
     "get_weather": {},
     "get_garden_plants": {},
     "get_recent_plant_logs": {"instance_id": "rose-01"},
-    "save_dashboard_summary": {"summary_text": "All good.", "plant_highlights": {}},
+    "save_dashboard_summary": {"summary_text": "All good.", "weather_chips": [{"label": "18°C today"}]},
     "create_action_log": {"instance_id": "rose-01", "action_type": "watered"},
     "add_plant": {"species_id": "plant#rose", "nickname": "Rose"},
+    "list_species": {},
+    "save_watering_tasks": {"tasks": [{"instance_id": "rose-01", "watering_notes": "Water at the base."}]},
+    "get_watering_due": {},
 }
 
 
@@ -121,6 +136,11 @@ FAKE_GARDENS = {
     OTHER_GARDEN: {"city": "Oslo", "latitude": Decimal("59.9139"), "longitude": Decimal("10.7522")},
 }
 
+FAKE_SPECIES = [
+    {"plant_id": "plant#rose", "common_name": "Rose"},
+    {"plant_id": "plant#cherry_tomato", "common_name": "Cherry Tomato"},
+]
+
 FAKE_WEATHER_RESPONSE = {
     "latitude": 51.5, "longitude": -0.12, "generationtime_ms": 0.1, "elevation": 11.0,
     "current_units": {"temperature_2m": "°C"},
@@ -143,6 +163,9 @@ def dal():
          patch.object(ar.garden_data, "list_plants", return_value=[]) as list_plants, \
          patch.object(ar.garden_data, "list_logs_for_plant", return_value=[]) as list_logs, \
          patch.object(ar.garden_data, "put_dashboard_summary") as put_dashboard, \
+         patch.object(garden_service.watering_schedule, "put_tasks") as put_tasks, \
+         patch.object(ar.watering_schedule, "list_due", return_value=[]) as list_due, \
+         patch.object(ar.species_dal, "list_species", return_value=FAKE_SPECIES) as list_species, \
          patch.object(ar.species_dal, "get_species",
                       side_effect=lambda s: {"common_name": "Rose"} if s == "plant#rose" else None) as get_species:
         yield {
@@ -155,6 +178,9 @@ def dal():
             "list_logs_for_plant": list_logs,
             "put_dashboard_summary": put_dashboard,
             "get_species": get_species,
+            "put_tasks": put_tasks,
+            "list_species": list_species,
+            "list_due": list_due,
         }
 
 
@@ -162,6 +188,7 @@ def assert_nothing_written(dal):
     dal["put_plant"].assert_not_called()
     dal["put_log"].assert_not_called()
     dal["put_dashboard_summary"].assert_not_called()
+    dal["put_tasks"].assert_not_called()
 
 
 def is_error(result) -> bool:
@@ -182,7 +209,7 @@ def is_error(result) -> bool:
 class TestToolSchemas:
     """The tool signature is the schema the model sees. Lock it down."""
 
-    @pytest.mark.parametrize("tool", GARDEN_TOOLS, ids=lambda t: t.__name__)
+    @pytest.mark.parametrize("tool", ALL_AGENT_TOOLS, ids=lambda t: t.__name__)
     def test_no_forbidden_params(self, tool):
         params = set(inspect.signature(tool).parameters)
         assert not params & FORBIDDEN_PARAMS, (
@@ -190,7 +217,7 @@ class TestToolSchemas:
             "The garden must come from the authorized context, not a parameter."
         )
 
-    @pytest.mark.parametrize("tool", GARDEN_TOOLS, ids=lambda t: t.__name__)
+    @pytest.mark.parametrize("tool", ALL_AGENT_TOOLS, ids=lambda t: t.__name__)
     def test_params_are_exactly_as_expected(self, tool):
         params = set(inspect.signature(tool).parameters)
         assert params == EXPECTED_PARAMS[tool.__name__], (
@@ -246,6 +273,7 @@ class TestRunnersBindGarden:
             ar.get_garden_plants,
             ar.get_plant_species,
             ar.get_recent_plant_logs,
+            ar.list_species,
             ar.add_plant,
             ar.create_action_log,
         ]
@@ -260,8 +288,20 @@ class TestRunnersBindGarden:
             ar.get_garden_plants,
             ar.get_plant_species,
             ar.get_recent_plant_logs,
+            ar.list_species,
+            ar.save_watering_tasks,
             ar.save_dashboard_summary,
         ]
+
+    def test_every_session_agent_tool_is_schema_checked(self):
+        """A tool registered on the agent but missing from the schema tests would go unchecked."""
+        _, tools = self._capture_garden_during_agent_call(
+            lambda: ar.run_session_open(AUTHORIZED_GARDEN)
+        )
+        unchecked = [t.__name__ for t in tools if t not in ALL_AGENT_TOOLS]
+        assert not unchecked, f"Add {unchecked} to ALL_AGENT_TOOLS and EXPECTED_PARAMS."
+        for t in tools:
+            assert not set(inspect.signature(t).parameters) & FORBIDDEN_PARAMS, t.__name__
 
     @pytest.mark.parametrize("run", [
         pytest.param(lambda: ar.run_chat(AUTHORIZED_GARDEN, "hello"), marks=SKIP_GARDEN_WIDE_CHAT),
@@ -340,6 +380,20 @@ class TestNoContextRefuses:
         assert_nothing_written(dal)
         dal["list_plants"].assert_not_called()
         dal["list_logs_for_plant"].assert_not_called()
+        dal["list_species"].assert_not_called()
+        dal["get_plant"].assert_not_called()
+        dal["get_species"].assert_not_called()
+        dal["get_garden_metadata"].assert_not_called()
+        dal["fetch_json"].assert_not_called()
+        dal["list_due"].assert_not_called()
+
+    @pytest.mark.parametrize("tool", [ar.save_watering_tasks, ar.list_species, ar.get_watering_due,
+                                      ar.save_dashboard_summary, ar.get_weather],
+                             ids=lambda t: t.__name__)
+    def test_new_tools_return_the_no_context_error(self, tool, dal, no_garden_context):
+        """The model gets the specific no-context message, not a generic failure."""
+        result = tool(**VALID_ARGS[tool.__name__])
+        assert ar.NO_GARDEN_CONTEXT_ERROR in json.dumps(result, ensure_ascii=False), result
 
 
 # ---------------------------------------------------------------------------
@@ -387,8 +441,134 @@ class TestScopedReads:
         dal["list_logs_for_plant"].assert_called_once_with(AUTHORIZED_GARDEN, "orchid-07")
 
     def test_save_dashboard_summary_writes_bound_garden(self, dal):
-        ar.save_dashboard_summary("All good.", {})
+        ar.save_dashboard_summary("All good.", [{"label": "18°C today"}])
         assert dal["put_dashboard_summary"].call_args.args[0] == AUTHORIZED_GARDEN
+
+
+class TestSaveDashboardSummary:
+    """Req 11.3: the DASHBOARD item holds ai_summary_text, weather_chips and generated_at."""
+
+    def _saved_item(self, dal) -> dict:
+        return dal["put_dashboard_summary"].call_args.args[1]
+
+    def test_saves_summary_chips_and_timestamp(self, dal):
+        chips = [{"label": "18°C today", "icon": "sunny"}, {"label": "Rain tomorrow"}]
+        result = ar.save_dashboard_summary("Hold off watering.", chips)
+        assert not is_error(result), result
+        item = self._saved_item(dal)
+        assert set(item) == {"ai_summary_text", "weather_chips", "generated_at"}
+        assert item["ai_summary_text"] == "Hold off watering."
+        assert item["weather_chips"] == chips
+        assert item["generated_at"]
+
+    def test_plant_highlights_is_optional_and_saved_when_given(self, dal):
+        ar.save_dashboard_summary("Ok.", [], plant_highlights={"rose-01": "Needs water"})
+        assert self._saved_item(dal)["plant_highlights"] == {"rose-01": "Needs water"}
+
+    def test_empty_chip_list_is_allowed(self, dal):
+        assert not is_error(ar.save_dashboard_summary("No weather today.", []))
+        assert self._saved_item(dal)["weather_chips"] == []
+
+    @pytest.mark.parametrize("bad_chips", [
+        None,
+        "18°C today",
+        ["18°C today"],
+        [{"icon": "sunny"}],
+        [{"label": ""}],
+        [{"label": "   "}],
+        [{"label": 18}],
+        [{"label": "18°C", "icon": 3}],
+        [{"label": "18°C", "colour": "red"}],
+        [{"label": "ok"}, {"label": ""}],
+    ], ids=["none", "string", "list_of_strings", "missing_label", "empty_label",
+            "blank_label", "non_string_label", "non_string_icon", "extra_key", "one_bad_chip"])
+    def test_invalid_weather_chips_rejected_not_corrected(self, dal, bad_chips):
+        result = ar.save_dashboard_summary("Summary.", bad_chips)
+        assert is_error(result)
+        assert "weather_chips" in result
+        dal["put_dashboard_summary"].assert_not_called()
+
+    def test_invalid_plant_highlights_rejected(self, dal):
+        result = ar.save_dashboard_summary("Summary.", [], plant_highlights=["rose-01"])
+        assert is_error(result)
+        dal["put_dashboard_summary"].assert_not_called()
+
+
+class TestListSpecies:
+    """Req 6.7: read-only catalogue lookup returning plant#<name> IDs."""
+
+    def test_returns_species_ids_and_common_names(self, dal):
+        assert ar.list_species() == [
+            {"species_id": "plant#rose", "common_name": "Rose"},
+            {"species_id": "plant#cherry_tomato", "common_name": "Cherry Tomato"},
+        ]
+        dal["list_species"].assert_called_once_with()
+        assert_nothing_written(dal)
+
+
+class TestSaveWateringTasks:
+    """Req 11.4, 11.5: tasks for the bound garden, dated in code, ownership checked first."""
+
+    def test_saves_tasks_for_bound_garden_with_todays_date_and_nickname(self, dal):
+        with patch.object(ar, "datetime") as mock_dt:
+            mock_dt.now.return_value = garden_service.datetime(2026, 6, 1, 23, 30, tzinfo=garden_service.timezone.utc)
+            result = ar.save_watering_tasks([{"instance_id": "rose-01", "watering_notes": "Deep soak."}])
+
+        assert not is_error(result), result
+        mock_dt.now.assert_called_with(ar.timezone.utc)
+        garden_id, items = dal["put_tasks"].call_args.args
+        assert garden_id == AUTHORIZED_GARDEN
+        assert items == [{
+            "scheduled_date": "2026-06-01",
+            "instance_id": "rose-01",
+            "plant_nickname": "Big Rose",
+            "watering_notes": "Deep soak.",
+        }]
+
+    def test_another_gardens_plant_rejects_the_whole_batch(self, dal):
+        result = ar.save_watering_tasks([
+            {"instance_id": "rose-01", "watering_notes": "Water."},
+            {"instance_id": "orchid-07", "watering_notes": "Water."},
+        ])
+        assert is_error(result)
+        assert "orchid-07" in result
+        dal["put_tasks"].assert_not_called()
+        dal["get_plant"].assert_any_call(AUTHORIZED_GARDEN, "orchid-07")
+
+    def test_only_foreign_plants_writes_nothing(self, dal):
+        result = ar.save_watering_tasks([{"instance_id": "orchid-07", "watering_notes": "Water."}])
+        assert is_error(result)
+        dal["put_tasks"].assert_not_called()
+        dal["get_plant"].assert_called_once_with(AUTHORIZED_GARDEN, "orchid-07")
+
+    @pytest.mark.parametrize("key", ["garden_id", "user_id", "gardenId", "owner_id"])
+    def test_garden_id_like_key_in_task_cannot_steer_the_write(self, dal, key):
+        """A garden_id smuggled into a task dict is ignored: lookups and writes use the bound garden."""
+        result = ar.save_watering_tasks([
+            {"instance_id": "rose-01", "watering_notes": "Water.", key: OTHER_GARDEN},
+        ])
+        assert not is_error(result), result
+        for call in dal["get_plant"].call_args_list:
+            assert call.args[0] == AUTHORIZED_GARDEN
+        garden_id, items = dal["put_tasks"].call_args.args
+        assert garden_id == AUTHORIZED_GARDEN
+        assert all(key not in item for item in items)
+        assert OTHER_GARDEN not in json.dumps(items)
+
+    def test_garden_id_key_cannot_unlock_another_gardens_plant(self, dal):
+        """orchid-07 lives in OTHER_GARDEN; naming that garden in the task doesn't help."""
+        result = ar.save_watering_tasks([
+            {"instance_id": "orchid-07", "watering_notes": "Water.", "garden_id": OTHER_GARDEN},
+        ])
+        assert is_error(result)
+        dal["put_tasks"].assert_not_called()
+        dal["get_plant"].assert_called_once_with(AUTHORIZED_GARDEN, "orchid-07")
+
+    @pytest.mark.parametrize("bad_tasks", [[], "rose-01", [{"instance_id": "rose-01"}]],
+                             ids=["empty", "string", "missing_notes"])
+    def test_invalid_tasks_returned_to_model_as_error(self, dal, bad_tasks):
+        assert is_error(ar.save_watering_tasks(bad_tasks))
+        dal["put_tasks"].assert_not_called()
 
 
 class TestWeatherTool:
@@ -412,6 +592,44 @@ class TestWeatherTool:
         query = urllib.parse.parse_qs(self._requested_url(dal).query)
         assert query["latitude"] == ["51.5074"]
         assert query["longitude"] == ["-0.1278"]
+
+    def test_coordinates_follow_the_bound_garden(self, dal):
+        """Bound to OTHER_GARDEN, the request uses OTHER_GARDEN's stored location (Oslo)."""
+        token = ar._authorized_garden_id.set(OTHER_GARDEN)
+        try:
+            result = ar.get_weather()
+        finally:
+            ar._authorized_garden_id.reset(token)
+        dal["get_garden_metadata"].assert_called_once_with(OTHER_GARDEN)
+        query = urllib.parse.parse_qs(self._requested_url(dal).query)
+        assert (query["latitude"], query["longitude"]) == (["59.9139"], ["10.7522"])
+        assert result["location"] == "Oslo"
+
+    def test_does_not_read_the_user_profile(self, dal):
+        """Req 3.3: location lives on the Garden_Record. A User_Profile location must be ignored."""
+        with patch("src.api.dal.user_profiles.get_profile",
+                   return_value={"user_id": "u", "garden_id": AUTHORIZED_GARDEN,
+                                 "latitude": Decimal("1.0"), "longitude": Decimal("2.0")}) as get_profile:
+            ar.get_weather()
+        get_profile.assert_not_called()
+        query = urllib.parse.parse_qs(self._requested_url(dal).query)
+        assert (query["latitude"], query["longitude"]) == (["51.5074"], ["-0.1278"])
+
+    def test_makes_exactly_one_request_to_the_fixed_url(self, dal):
+        ar.get_weather()
+        dal["fetch_json"].assert_called_once()
+        assert dal["fetch_json"].call_args.args[0].startswith(ar.OPEN_METEO_URL + "?")
+        assert ar.OPEN_METEO_URL == "https://api.open-meteo.com/v1/forecast"
+
+    @pytest.mark.parametrize("injected", [
+        {"latitude": 59.9}, {"longitude": 10.7}, {"lat": 59.9, "lon": 10.7},
+        {"city": "Oslo"}, {"location": "Oslo"}, {"url": "https://evil.example/"},
+    ], ids=["latitude", "longitude", "lat_lon", "city", "location", "url"])
+    def test_location_or_url_arguments_are_rejected(self, dal, injected):
+        """The model can't supply where the request goes or which place it asks about."""
+        with pytest.raises(TypeError, match="unexpected keyword argument"):
+            ar.get_weather(**injected)
+        dal["fetch_json"].assert_not_called()
 
     def test_returns_trimmed_result_not_raw_response(self, dal):
         result = ar.get_weather()
@@ -613,7 +831,19 @@ class TestModelFacingValuesMatchEnums:
 
     def test_chat_prompt_lists_every_action_type(self):
         for action in ActionType:
-            assert action.value in ar.CHAT_SYSTEM_PROMPT
+            assert action.value in ar.LOG_CHAT_SYSTEM_PROMPT
+
+
+class TestSessionOpenPrompt:
+    """The session-open prompt names both save tools and the plant#<name> ID format."""
+
+    def test_prompt_mentions_save_tools_chips_and_species_format(self):
+        for text in ("save_watering_tasks", "save_dashboard_summary", "weather_chips", "plant#"):
+            assert text in ar.SYSTEM_PROMPT
+
+    def test_get_plant_species_describes_plant_hash_ids(self):
+        assert "plant#" in ar.get_plant_species.__doc__
+        assert "solanum-lycopersicum" not in ar.get_plant_species.__doc__
 
 
 # ---------------------------------------------------------------------------
@@ -636,3 +866,86 @@ class TestIdInjection:
         with pytest.raises(TypeError, match="unexpected keyword argument"):
             tool(**VALID_ARGS[tool.__name__], **injected)
         assert_nothing_written(dal)
+
+
+# ---------------------------------------------------------------------------
+# Log chat: get_watering_due, tool list and prompt
+# ---------------------------------------------------------------------------
+
+class TestGetWateringDue:
+    """get_watering_due reads only the bound garden, for today's UTC date."""
+
+    def test_reads_bound_garden_for_today_and_flags_overdue(self, dal):
+        from datetime import datetime, timedelta, timezone
+        today = datetime.now(timezone.utc).date()
+        earlier = (today - timedelta(days=3)).isoformat()
+        dal["list_due"].return_value = [
+            {"scheduled_date_instance_id": f"{today.isoformat()}#rose-01", "instance_id": "rose-01",
+             "plant_nickname": "Big Rose", "watering_notes": "Water early.", "completed": False},
+            {"scheduled_date_instance_id": f"{earlier}#fern-02", "instance_id": "fern-02",
+             "plant_nickname": "Fern", "watering_notes": "", "completed": False},
+        ]
+
+        result = ar.get_watering_due()
+
+        dal["list_due"].assert_called_once_with(AUTHORIZED_GARDEN, today.isoformat())
+        assert result == [
+            {"instance_id": "rose-01", "plant_nickname": "Big Rose", "scheduled_date": today.isoformat(),
+             "watering_notes": "Water early.", "completed": False, "overdue": False},
+            {"instance_id": "fern-02", "plant_nickname": "Fern", "scheduled_date": earlier,
+             "watering_notes": "", "completed": False, "overdue": True},
+        ]
+
+
+class TestLogChatTools:
+    def test_log_chat_tools_are_pinned(self):
+        """Adding a tool to the log chat agent must be a deliberate, reviewed change."""
+        assert ar.LOG_CHAT_TOOLS == [
+            ar.get_garden_plants,
+            ar.get_plant_species,
+            ar.list_species,
+            ar.get_recent_plant_logs,
+            ar.get_weather,
+            ar.get_watering_due,
+            ar.create_action_log,
+            ar.add_plant,
+        ]
+
+    def test_every_log_chat_tool_is_schema_checked(self):
+        unchecked = [t.__name__ for t in ar.LOG_CHAT_TOOLS if t not in ALL_AGENT_TOOLS]
+        assert not unchecked, f"Add {unchecked} to ALL_AGENT_TOOLS and EXPECTED_PARAMS."
+
+
+class TestLogChatPrompt:
+    LOG_CONTEXT = {
+        "log": {"action_id": "a-1", "instance_id": "rose-01", "action_type": "issue_found",
+                "title": "Black spots", "notes": "Black spots on lower leaves.",
+                "severity": "medium", "occurred_at": "2026-05-16T09:00:00+00:00"},
+        "plant": {"instance_id": "rose-01", "nickname": "Big Rose", "species_id": "plant#rose"},
+        "species": {"common_name": "Rose"},
+    }
+
+    def test_prompt_includes_log_context(self):
+        prompt = ar.build_log_chat_prompt(self.LOG_CONTEXT)
+        assert prompt.startswith(ar.LOG_CHAT_SYSTEM_PROMPT)
+        for expected in ("issue_found", "Black spots on lower leaves.", "medium",
+                         "Big Rose", "Rose (plant#rose)", "rose-01"):
+            assert expected in prompt
+
+    def test_prompt_handles_missing_plant_and_species(self):
+        prompt = ar.build_log_chat_prompt({"log": {"action_type": "watered"}, "plant": None, "species": None})
+        assert "watered" in prompt
+        assert "no longer in the garden" in prompt
+
+    def test_prompt_uses_g_species_ids_and_keeps_scope_rules(self):
+        text = ar.LOG_CHAT_SYSTEM_PROMPT
+        assert "plant#<name>" in text and "list_species" in text and "get_watering_due" in text
+        assert "another user" in text
+        # S's old species format must not survive the port.
+        assert "solanum-lycopersicum" not in text
+        # Action types are filled in from the enum, not left as a placeholder.
+        assert "{ACTION_TYPES_TEXT}" not in text
+        assert all(a.value in text for a in ActionType)
+
+    def test_add_plant_description_uses_g_species_ids(self):
+        assert "plant#<name>" in ar.add_plant.__doc__
