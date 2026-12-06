@@ -11,11 +11,6 @@ Parameters:
       - staging
       - prod
 
-  UserDataTableName:
-    Type: String
-    Default: plant_database_users
-    Description: Name for the user data DynamoDB table
-
   PlantDefinitionsTableName:
     Type: String
     Default: garden_plants
@@ -28,7 +23,7 @@ Parameters:
 
   BedrockRegion:
     Type: String
-    Default: us-east-1
+    Default: eu-west-2
     Description: AWS region for Bedrock model access
 
   GardenDataTableName:
@@ -51,23 +46,13 @@ Parameters:
     Default: CareInstructions
     Description: Name for the CareInstructions DynamoDB table
 
-  LambdaLayerArn:
-    Type: String
-    Default: ""
-    Description: ARN of the existing Lambda layer containing shared Python dependencies (leave empty to skip)
-
   CodeS3Bucket:
     Type: String
-    Default: ""
-    Description: S3 bucket containing Lambda deployment package (optional)
+    Description: S3 bucket containing the Lambda deployment package (must be in the stack's region)
 
   CodeS3Key:
     Type: String
-    Default: ""
-    Description: S3 key for Lambda deployment package (optional)
-
-Conditions:
-  HasLambdaLayer: !Not [!Equals [!Ref LambdaLayerArn, ""]]
+    Description: S3 key of the Lambda deployment package zip
 
 Resources:
   # Cognito User Pool
@@ -180,27 +165,14 @@ Resources:
                   - dynamodb:UpdateItem
                   - dynamodb:DeleteItem
                   - dynamodb:Query
+                  - dynamodb:Scan
                   - dynamodb:BatchWriteItem
                 Resource:
-                  - !GetAtt UserDataTable.Arn
                   - !GetAtt PlantDefinitionsTable.Arn
                   - !GetAtt GardenDataTable.Arn
                   - !GetAtt UserProfilesTable.Arn
                   - !GetAtt WateringScheduleTable.Arn
                   - !GetAtt CareInstructionsTable.Arn
-        - PolicyName: S3Access
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action:
-                  - s3:GetObject
-                  - s3:PutObject
-                  - s3:DeleteObject
-                Resource: !Sub '${PhotoStorageBucket.Arn}/*'
-              - Effect: Allow
-                Action: s3:PutObject
-                Resource: !Sub '${PhotoStorageBucket.Arn}/photos/*'
         - PolicyName: SelfInvoke
           PolicyDocument:
             Version: '2012-10-17'
@@ -216,25 +188,7 @@ Resources:
                 Action:
                   - bedrock:InvokeModel
                   - bedrock:InvokeModelWithResponseStream
-                Resource: !Sub 'arn:aws:bedrock:${BedrockRegion}:*:foundation-model/amazon.nova-lite-v1:0'
-
-  # User Data DynamoDB Table
-  UserDataTable:
-    Type: AWS::DynamoDB::Table
-    Properties:
-      TableName: !Sub '${UserDataTableName}-${Environment}'
-      AttributeDefinitions:
-        - AttributeName: user_id
-          AttributeType: S
-      KeySchema:
-        - AttributeName: user_id
-          KeyType: HASH
-      BillingMode: PAY_PER_REQUEST
-      Tags:
-        - Key: Environment
-          Value: !Ref Environment
-        - Key: Application
-          Value: gardening-agent
+                Resource: !Sub 'arn:aws:bedrock:${BedrockRegion}:*:foundation-model/amazon.nova-pro-v1:0'
 
   # Plant Definitions DynamoDB Table
   PlantDefinitionsTable:
@@ -341,86 +295,17 @@ Resources:
         - Key: Application
           Value: gardening-agent
 
-  # S3 Photo Storage Bucket
-  PhotoStorageBucket:
-    Type: AWS::S3::Bucket
-    Properties:
-      BucketName: !Sub 'gardening-photos-${Environment}-${AWS::AccountId}'
-      BucketEncryption:
-        ServerSideEncryptionConfiguration:
-          - ServerSideEncryptionByDefault:
-              SSEAlgorithm: AES256
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
-      LifecycleConfiguration:
-        Rules:
-          - Id: TransitionToIA
-            Status: Enabled
-            Transitions:
-              - StorageClass: STANDARD_IA
-                TransitionInDays: 90
-      CorsConfiguration:
-        CorsRules:
-          - AllowedHeaders:
-              - '*'
-            AllowedMethods:
-              - GET
-              - PUT
-            AllowedOrigins:
-              - '*'
-            MaxAge: 3600
-      Tags:
-        - Key: Environment
-          Value: !Ref Environment
-        - Key: Application
-          Value: gardening-agent
-
-  # Lambda Function
-  GardeningAgentFunction:
-    Type: AWS::Lambda::Function
-    Properties:
-      FunctionName: !Sub '${LambdaFunctionName}-${Environment}'
-      Runtime: python3.13
-      Handler: src.agent.lambda_handler
-      Role: !GetAtt LambdaExecutionRole.Arn
-      Layers:
-        - !If [HasLambdaLayer, !Ref LambdaLayerArn, !Ref AWS::NoValue]
-      Code:
-        ZipFile: |
-          # Placeholder code - actual deployment will use packaged source
-          def lambda_handler(event, context):
-              return {"statusCode": 200, "body": "Function created successfully"}
-      Environment:
-        Variables:
-          USER_DATA_TABLE_NAME: !Ref UserDataTable
-          PLANT_DEFINITIONS_TABLE_NAME: !Ref PlantDefinitionsTable
-          BEDROCK_REGION: !Ref BedrockRegion
-      Timeout: 300
-      MemorySize: 512
-      Tags:
-        - Key: Environment
-          Value: !Ref Environment
-        - Key: Application
-          Value: gardening-agent
-
   # API Handler Lambda Function (routes all /api/v1/* requests)
   GardeningApiHandlerFunction:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub 'gardening-api-handler-${Environment}'
-      Runtime: python3.13
-      Handler: src/api/router.lambda_handler
+      Runtime: python3.12
+      Handler: src.api.router.lambda_handler
       Role: !GetAtt LambdaExecutionRole.Arn
-      Layers:
-        - !If [HasLambdaLayer, !Ref LambdaLayerArn, !Ref AWS::NoValue]
       Code:
-        ZipFile: |
-          # Placeholder code - actual deployment will use packaged source
-          def lambda_handler(event, context):
-              return {"statusCode": 200, "body": "Function created successfully"}
+        S3Bucket: !Ref CodeS3Bucket
+        S3Key: !Ref CodeS3Key
       Environment:
         Variables:
           GARDEN_DATA_TABLE_NAME: !Ref GardenDataTable
@@ -428,11 +313,11 @@ Resources:
           WATERING_SCHEDULE_TABLE_NAME: !Ref WateringScheduleTable
           CARE_INSTRUCTIONS_TABLE_NAME: !Ref CareInstructionsTable
           SPECIES_TABLE_NAME: !Ref PlantDefinitionsTable
-          PHOTO_BUCKET_NAME: !Ref PhotoStorageBucket
           LAMBDA_FUNCTION_NAME: !Sub 'gardening-api-handler-${Environment}'
           BEDROCK_REGION: !Ref BedrockRegion
-      Timeout: 30
-      MemorySize: 256
+          POWERTOOLS_SERVICE_NAME: gardening-api-handler
+      Timeout: 300
+      MemorySize: 512
       Tags:
         - Key: Environment
           Value: !Ref Environment
@@ -462,56 +347,6 @@ Resources:
           Value: !Ref Environment
         - Key: Application
           Value: gardening-agent
-
-  # API Gateway Resource for /advice endpoint
-  AdviceResource:
-    Type: AWS::ApiGateway::Resource
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ParentId: !GetAtt GardeningAgentApi.RootResourceId
-      PathPart: advice
-
-  # POST Method for /advice endpoint with Lambda proxy integration
-  AdvicePostMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ResourceId: !Ref AdviceResource
-      HttpMethod: POST
-      AuthorizationType: COGNITO_USER_POOLS
-      AuthorizerId: !Ref CognitoApiAuthorizer
-      Integration:
-        Type: AWS_PROXY
-        IntegrationHttpMethod: POST
-        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GardeningAgentFunction.Arn}/invocations'
-
-  # OPTIONS Method for CORS preflight requests
-  AdviceOptionsMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ResourceId: !Ref AdviceResource
-      HttpMethod: OPTIONS
-      AuthorizationType: NONE
-      Integration:
-        Type: MOCK
-        IntegrationResponses:
-          - StatusCode: 200
-            ResponseParameters:
-              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
-              method.response.header.Access-Control-Allow-Methods: "'POST,OPTIONS'"
-              method.response.header.Access-Control-Allow-Origin: "'*'"
-            ResponseTemplates:
-              application/json: ''
-        PassthroughBehavior: WHEN_NO_MATCH
-        RequestTemplates:
-          application/json: '{"statusCode": 200}'
-      MethodResponses:
-        - StatusCode: 200
-          ResponseParameters:
-            method.response.header.Access-Control-Allow-Headers: true
-            method.response.header.Access-Control-Allow-Methods: true
-            method.response.header.Access-Control-Allow-Origin: true
 
   # /api resource
   ApiResource:
@@ -550,6 +385,19 @@ Resources:
         IntegrationHttpMethod: POST
         Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GardeningApiHandlerFunction.Arn}/invocations'
 
+  PlantsPostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref GardeningAgentApi
+      ResourceId: !Ref PlantsResource
+      HttpMethod: POST
+      AuthorizationType: COGNITO_USER_POOLS
+      AuthorizerId: !Ref CognitoApiAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GardeningApiHandlerFunction.Arn}/invocations'
+
   PlantsOptionsMethod:
     Type: AWS::ApiGateway::Method
     Properties:
@@ -565,7 +413,7 @@ Resources:
           - StatusCode: 200
             ResponseParameters:
               method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
-              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
               method.response.header.Access-Control-Allow-Origin: "'*'"
             ResponseTemplates:
               application/json: ''
@@ -675,54 +523,6 @@ Resources:
             ResponseParameters:
               method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
               method.response.header.Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
-              method.response.header.Access-Control-Allow-Origin: "'*'"
-            ResponseTemplates:
-              application/json: ''
-        PassthroughBehavior: WHEN_NO_MATCH
-      MethodResponses:
-        - StatusCode: 200
-          ResponseParameters:
-            method.response.header.Access-Control-Allow-Headers: true
-            method.response.header.Access-Control-Allow-Methods: true
-            method.response.header.Access-Control-Allow-Origin: true
-
-  # /api/v1/plants/{instance_id}/photos resource
-  PlantPhotosResource:
-    Type: AWS::ApiGateway::Resource
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ParentId: !Ref PlantInstanceResource
-      PathPart: photos
-
-  PlantPhotosGetMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ResourceId: !Ref PlantPhotosResource
-      HttpMethod: GET
-      AuthorizationType: COGNITO_USER_POOLS
-      AuthorizerId: !Ref CognitoApiAuthorizer
-      Integration:
-        Type: AWS_PROXY
-        IntegrationHttpMethod: POST
-        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GardeningApiHandlerFunction.Arn}/invocations'
-
-  PlantPhotosOptionsMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ResourceId: !Ref PlantPhotosResource
-      HttpMethod: OPTIONS
-      AuthorizationType: NONE
-      Integration:
-        Type: MOCK
-        RequestTemplates:
-          application/json: '{"statusCode": 200}'
-        IntegrationResponses:
-          - StatusCode: 200
-            ResponseParameters:
-              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
-              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
               method.response.header.Access-Control-Allow-Origin: "'*'"
             ResponseTemplates:
               application/json: ''
@@ -899,6 +699,33 @@ Resources:
         IntegrationHttpMethod: POST
         Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GardeningApiHandlerFunction.Arn}/invocations'
 
+  # GET passes the turn_id query string straight through (AWS_PROXY), so no RequestParameters are needed
+  ActionLogChatGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref GardeningAgentApi
+      ResourceId: !Ref ActionLogChatResource
+      HttpMethod: GET
+      AuthorizationType: COGNITO_USER_POOLS
+      AuthorizerId: !Ref CognitoApiAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GardeningApiHandlerFunction.Arn}/invocations'
+
+  ActionLogChatDeleteMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref GardeningAgentApi
+      ResourceId: !Ref ActionLogChatResource
+      HttpMethod: DELETE
+      AuthorizationType: COGNITO_USER_POOLS
+      AuthorizerId: !Ref CognitoApiAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GardeningApiHandlerFunction.Arn}/invocations'
+
   ActionLogChatOptionsMethod:
     Type: AWS::ApiGateway::Method
     Properties:
@@ -914,7 +741,7 @@ Resources:
           - StatusCode: 200
             ResponseParameters:
               method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
-              method.response.header.Access-Control-Allow-Methods: "'POST,OPTIONS'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,POST,DELETE,OPTIONS'"
               method.response.header.Access-Control-Allow-Origin: "'*'"
             ResponseTemplates:
               application/json: ''
@@ -1203,118 +1030,6 @@ Resources:
             method.response.header.Access-Control-Allow-Methods: true
             method.response.header.Access-Control-Allow-Origin: true
 
-  # /api/v1/uploads resource (container)
-  UploadsResource:
-    Type: AWS::ApiGateway::Resource
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ParentId: !Ref ApiV1Resource
-      PathPart: uploads
-
-  # /api/v1/uploads/presign resource
-  UploadsPresignResource:
-    Type: AWS::ApiGateway::Resource
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ParentId: !Ref UploadsResource
-      PathPart: presign
-
-  UploadsPresignPostMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ResourceId: !Ref UploadsPresignResource
-      HttpMethod: POST
-      AuthorizationType: COGNITO_USER_POOLS
-      AuthorizerId: !Ref CognitoApiAuthorizer
-      Integration:
-        Type: AWS_PROXY
-        IntegrationHttpMethod: POST
-        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GardeningApiHandlerFunction.Arn}/invocations'
-
-  UploadsPresignOptionsMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ResourceId: !Ref UploadsPresignResource
-      HttpMethod: OPTIONS
-      AuthorizationType: NONE
-      Integration:
-        Type: MOCK
-        RequestTemplates:
-          application/json: '{"statusCode": 200}'
-        IntegrationResponses:
-          - StatusCode: 200
-            ResponseParameters:
-              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
-              method.response.header.Access-Control-Allow-Methods: "'POST,OPTIONS'"
-              method.response.header.Access-Control-Allow-Origin: "'*'"
-            ResponseTemplates:
-              application/json: ''
-        PassthroughBehavior: WHEN_NO_MATCH
-      MethodResponses:
-        - StatusCode: 200
-          ResponseParameters:
-            method.response.header.Access-Control-Allow-Headers: true
-            method.response.header.Access-Control-Allow-Methods: true
-            method.response.header.Access-Control-Allow-Origin: true
-
-  # /api/v1/photos resource (container)
-  PhotosResource:
-    Type: AWS::ApiGateway::Resource
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ParentId: !Ref ApiV1Resource
-      PathPart: photos
-
-  # /api/v1/photos/{photo_id} resource
-  PhotoInstanceResource:
-    Type: AWS::ApiGateway::Resource
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ParentId: !Ref PhotosResource
-      PathPart: '{photo_id}'
-
-  PhotoInstanceGetMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ResourceId: !Ref PhotoInstanceResource
-      HttpMethod: GET
-      AuthorizationType: COGNITO_USER_POOLS
-      AuthorizerId: !Ref CognitoApiAuthorizer
-      Integration:
-        Type: AWS_PROXY
-        IntegrationHttpMethod: POST
-        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GardeningApiHandlerFunction.Arn}/invocations'
-
-  PhotoInstanceOptionsMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ResourceId: !Ref PhotoInstanceResource
-      HttpMethod: OPTIONS
-      AuthorizationType: NONE
-      Integration:
-        Type: MOCK
-        RequestTemplates:
-          application/json: '{"statusCode": 200}'
-        IntegrationResponses:
-          - StatusCode: 200
-            ResponseParameters:
-              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
-              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
-              method.response.header.Access-Control-Allow-Origin: "'*'"
-            ResponseTemplates:
-              application/json: ''
-        PassthroughBehavior: WHEN_NO_MATCH
-      MethodResponses:
-        - StatusCode: 200
-          ResponseParameters:
-            method.response.header.Access-Control-Allow-Headers: true
-            method.response.header.Access-Control-Allow-Methods: true
-            method.response.header.Access-Control-Allow-Origin: true
-
   # /api/v1/care-instructions resource
   CareInstructionsResource:
     Type: AWS::ApiGateway::Resource
@@ -1419,81 +1134,21 @@ Resources:
             method.response.header.Access-Control-Allow-Methods: true
             method.response.header.Access-Control-Allow-Origin: true
 
-  # /api/v1/agent/analyse-photo resource
-  AgentAnalysePhotoResource:
-    Type: AWS::ApiGateway::Resource
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ParentId: !Ref AgentResource
-      PathPart: analyse-photo
-
-  AgentAnalysePhotoPostMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ResourceId: !Ref AgentAnalysePhotoResource
-      HttpMethod: POST
-      AuthorizationType: COGNITO_USER_POOLS
-      AuthorizerId: !Ref CognitoApiAuthorizer
-      Integration:
-        Type: AWS_PROXY
-        IntegrationHttpMethod: POST
-        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GardeningApiHandlerFunction.Arn}/invocations'
-
-  AgentAnalysePhotoOptionsMethod:
-    Type: AWS::ApiGateway::Method
-    Properties:
-      RestApiId: !Ref GardeningAgentApi
-      ResourceId: !Ref AgentAnalysePhotoResource
-      HttpMethod: OPTIONS
-      AuthorizationType: NONE
-      Integration:
-        Type: MOCK
-        RequestTemplates:
-          application/json: '{"statusCode": 200}'
-        IntegrationResponses:
-          - StatusCode: 200
-            ResponseParameters:
-              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
-              method.response.header.Access-Control-Allow-Methods: "'POST,OPTIONS'"
-              method.response.header.Access-Control-Allow-Origin: "'*'"
-            ResponseTemplates:
-              application/json: ''
-        PassthroughBehavior: WHEN_NO_MATCH
-      MethodResponses:
-        - StatusCode: 200
-          ResponseParameters:
-            method.response.header.Access-Control-Allow-Headers: true
-            method.response.header.Access-Control-Allow-Methods: true
-            method.response.header.Access-Control-Allow-Origin: true
-
-  # Lambda Permission for API Gateway invocation
-  LambdaApiGatewayPermission:
-    Type: AWS::Lambda::Permission
-    Properties:
-      FunctionName: !Ref GardeningAgentFunction
-      Action: lambda:InvokeFunction
-      Principal: apigateway.amazonaws.com
-      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${GardeningAgentApi}/*/*'
-
   # API Gateway Deployment
   ApiGatewayDeployment:
     Type: AWS::ApiGateway::Deployment
     DependsOn:
-      - AdvicePostMethod
-      - AdviceOptionsMethod
       - CognitoApiAuthorizer
       - GatewayResponseUnauthorized
       - GatewayResponseAccessDenied
       - PlantsGetMethod
+      - PlantsPostMethod
       - PlantsOptionsMethod
       - PlantInstanceGetMethod
       - PlantInstanceOptionsMethod
       - PlantActionLogsGetMethod
       - PlantActionLogsPostMethod
       - PlantActionLogsOptionsMethod
-      - PlantPhotosGetMethod
-      - PlantPhotosOptionsMethod
       - PlantCareInstructionsGetMethod
       - PlantCareInstructionsOptionsMethod
       - ActionLogsGetMethod
@@ -1501,6 +1156,8 @@ Resources:
       - ActionLogInstancePatchMethod
       - ActionLogInstanceOptionsMethod
       - ActionLogChatPostMethod
+      - ActionLogChatGetMethod
+      - ActionLogChatDeleteMethod
       - ActionLogChatOptionsMethod
       - WateringDueGetMethod
       - WateringDueOptionsMethod
@@ -1513,16 +1170,10 @@ Resources:
       - UsersMeOptionsMethod
       - UsersMeStatsGetMethod
       - UsersMeStatsOptionsMethod
-      - UploadsPresignPostMethod
-      - UploadsPresignOptionsMethod
-      - PhotoInstanceGetMethod
-      - PhotoInstanceOptionsMethod
       - CareInstructionsPostMethod
       - CareInstructionsOptionsMethod
       - AgentSessionOpenPostMethod
       - AgentSessionOpenOptionsMethod
-      - AgentAnalysePhotoPostMethod
-      - AgentAnalysePhotoOptionsMethod
     Properties:
       RestApiId: !Ref GardeningAgentApi
       Description: !Sub 'Deployment for ${Environment} environment'
@@ -1537,7 +1188,7 @@ Resources:
       Description: !Sub 'Development stage for ${Environment} environment'
       Variables:
         Environment: !Ref Environment
-        LambdaFunctionName: !Ref GardeningAgentFunction
+        LambdaFunctionName: !Ref GardeningApiHandlerFunction
       Tags:
         - Key: Environment
           Value: !Ref Environment
@@ -1547,27 +1198,15 @@ Resources:
 Outputs:
   LambdaFunctionArn:
     Description: ARN of the Lambda function
-    Value: !GetAtt GardeningAgentFunction.Arn
+    Value: !GetAtt GardeningApiHandlerFunction.Arn
     Export:
       Name: !Sub '${AWS::StackName}-LambdaFunctionArn'
 
   LambdaFunctionName:
     Description: Name of the Lambda function
-    Value: !Ref GardeningAgentFunction
+    Value: !Ref GardeningApiHandlerFunction
     Export:
       Name: !Sub '${AWS::StackName}-LambdaFunctionName'
-
-  UserDataTableName:
-    Description: Name of the user data DynamoDB table
-    Value: !Ref UserDataTable
-    Export:
-      Name: !Sub '${AWS::StackName}-UserDataTableName'
-
-  UserDataTableArn:
-    Description: ARN of the user data DynamoDB table
-    Value: !GetAtt UserDataTable.Arn
-    Export:
-      Name: !Sub '${AWS::StackName}-UserDataTableArn'
 
   PlantDefinitionsTableName:
     Description: Name of the plant definitions DynamoDB table
@@ -1589,7 +1228,7 @@ Outputs:
 
   ApiGatewayUrl:
     Description: URL of the API Gateway endpoint
-    Value: !Sub 'https://${GardeningAgentApi}.execute-api.${AWS::Region}.amazonaws.com/${ApiGatewayStage}/advice'
+    Value: !Sub 'https://${GardeningAgentApi}.execute-api.${AWS::Region}.amazonaws.com/${ApiGatewayStage}/api/v1'
     Export:
       Name: !Sub '${AWS::StackName}-ApiGatewayUrl'
 

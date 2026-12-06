@@ -1,402 +1,343 @@
-# Gardening Agent
+# Gardening Agent backend
 
-The Gardening Agent is an AI-powered assistant that provides personalized plant care advice based on your specific garden plants and current weather conditions. Simply provide your user ID, and the agent automatically looks up what plants you're growing, checks the local weather forecast, and generates tailored recommendations for each plant in your garden.
+The backend for the gardening app: a Cognito-protected REST API on API Gateway, one Python Lambda, five DynamoDB tables and two [Strands](https://strandsagents.com/) agents running on Amazon Bedrock (Nova Pro).
 
-This gardening agent has been built using the AWS Strands Agents SDK. The agent has access to the Amazon Nova Lite AI model and utilizes three tools. The first tool is a Strands built-in tool 'http_request', which the agent can utilize to fetch weather data. In addition there are two custom tools that enable the agent to fetch data from DynamoDB. The agent is able to fetch user data, which contains a list of garden plants the user has. The agent is also able to fetch plant-specific details from a second DynamoDB table. Based on this data, the AI model is able to create tailored weather-related advice for a user's specific plants.
+The Flutter app in `../frontend` talks to this API. See `data-model/dynamodb_data_model.md` for the table layouts.
 
-The agent is integrated with AWS CloudFormation for infrastructure deployment and uses environment variables for configuration, making it easily deployable across different environments.
+## Architecture
 
-## Project Structure
+- **One Lambda**, `gardening-api-handler-<env>`, serves every `/api/v1/*` route (Lambda Powertools `APIGatewayRestResolver`, handler `src.api.router.lambda_handler`). It is deployed as a single zip from S3, with its dependencies bundled and no Lambda layer. Runtime is Python 3.12, timeout 300 s, memory 512 MB.
+- **Cognito** (`CognitoUserPool` and `CognitoUserPoolClient`) is the only way in. Every non-OPTIONS method uses a `COGNITO_USER_POOLS` authorizer. The Lambda reads the `sub` claim, fetches that user's item from the UserProfiles table (`user_id` = the sub) and uses the `garden_id` stored there. A garden ID is never accepted from the request. A missing sub returns 401 `invalid_sub`, and a user with no profile item returns 401 `no_profile`.
+- **Async work by self-invoke.** API Gateway gives a request 29 seconds, so agent runs happen in a second, fire-and-forget invocation of the same Lambda (`{"async_task": {...}}`, sent by `src/api/async_trigger.py`). The tasks are `session_open`, `chat_turn` and `review_care_instruction` (a placeholder that only logs).
+- **Session-open agent.** `POST /agent/session-open` returns 202 and triggers `session_open`. The agent reads the garden, plants, species, recent logs and the weather, then saves the dashboard summary (`GET /dashboard/summary`) and today's watering tasks (`GET /watering/due`). `GET /dashboard/summary` also triggers it when no summary exists yet.
+- **Action-log chat is asynchronous with polling.** Each action log has its own conversation thread (`CHAT#<action_id>` in GardenData).
+  1. `POST /action-logs/{action_id}/chat` with `{"message": "..."}` records a pending turn, triggers `chat_turn` and returns 202 with `turn_id`.
+  2. `GET /action-logs/{action_id}/chat?turn_id=<id>` returns `pending`, `done` (with `reply`) or `error`. Poll every 1 to 2 seconds. A turn pending for more than 5 minutes is reported as `error`.
+  3. `DELETE /action-logs/{action_id}/chat` resets the thread.
+  A second POST while a fresh turn is pending returns 409 `turn_in_progress`.
+- **Shared service layer.** REST routes and agent tools both write through `src/api/services/garden_service.py`, so validation and item formats are the same for both.
+- **Guardrails.** No agent tool takes `garden_id` or `user_id`. The garden is bound to a `ContextVar` in `src/api/agent_runner.py` before each run and reset afterwards. The weather tool calls one fixed Open-Meteo URL using the garden's stored coordinates. The tests fail if any of this is removed.
 
 ```
-gardening-agent/
-├── src/
-│   └── agent.py                    # Main Lambda function code
+backend/
+├── src/api/
+│   ├── router.py            # route registration and async task dispatch
+│   ├── middleware.py        # require_garden: Cognito sub -> UserProfiles -> garden_id
+│   ├── agent_runner.py      # Strands agents, tools and guardrails
+│   ├── async_trigger.py     # Lambda self-invoke helper
+│   ├── services/            # garden_service: every write goes through here
+│   ├── dal/                 # DynamoDB access (GardenData, species, profiles, watering, care instructions)
+│   └── routes/              # plants, action_logs, watering, dashboard, users, care_instructions, agent
+├── tests/                   # pytest suite (no AWS needed)
+├── scripts/
+│   ├── seed_species.py      # species catalogue -> garden_plants table
+│   ├── seed_demo_data.py    # demo garden + user profile for one Cognito sub
+│   └── smoke_test.sh        # calls every endpoint on a deployed stack
 ├── cloudformation/
-│   ├── infrastructure.yaml         # CloudFormation template
-│   └── parameters/
-│       └── dev.json               # Development environment parameters
-├── lambda-layer/
-│   └── requirements.txt           # Python dependencies
-├── images/                        # Documentation images
-└── README.md                      # This file
+│   ├── infrastructure.yaml
+│   └── parameters/dev.json
+├── data-model/
+├── legacy/                  # retired agent Lambda, layer and old zips (not deployed)
+├── requirements.txt         # pinned runtime dependencies
+└── requirements-dev.txt     # pinned test dependencies
 ```
 
-![diagram](./images/gardening-agent.png)
+## Prerequisites
 
-The Lambda function is triggered by an event that contains the user ID. The weather system prompt explains the detailed use case of acting as a gardening weather advisor.
-The prompt and details of available tools are sent to the AI model and the data is retrieved and combined based on the AI model's plan:
+- An AWS account and the [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), configured with credentials that can deploy CloudFormation, Lambda, API Gateway, Cognito, DynamoDB and IAM resources.
+- Python 3.12, plus `zip` and `curl`. `jq` is optional (the smoke test falls back to `python3`).
+- Amazon Bedrock access to **Nova Pro** (`amazon.nova-pro-v1:0`) in the stack's `BedrockRegion` (default `eu-west-2`). Enable it in the [Bedrock console](https://console.aws.amazon.com/bedrock/home#/modelaccess).
 
-![cloudwatch_logs](./images/cloudwatch_logs.jpg)
+The commands below are for macOS and Linux (bash or zsh). Run everything from the `backend/` directory.
 
-Finally, the AI model will create a natural language response which the agent can return to the client:
-``
-Both plants are currently within their ideal temperature and humidity ranges. However, the forecast shows temperatures 
-rising above the ideal range for both plants. Consider providing some shade or shelter to protect them from excessive heat.
-``
+## Running the tests
 
-## Deployment
-
-The project includes Infrastructure as Code (IaC) using AWS CloudFormation. 
-
-The CloudFormation template creates the following AWS resources:
-
-- **Lambda Function**: `gardening-agent-dev` running Python 3.13 runtime with proper IAM permissions and environment variable configuration
-- **IAM Execution Role**: Comprehensive role with policies for:
-  - Basic Lambda execution (CloudWatch Logs)
-  - DynamoDB access (GetItem, PutItem, UpdateItem, DeleteItem, Query, Scan)
-  - Amazon Bedrock access (InvokeModel, InvokeModelWithResponseStream) for Nova Lite model
-- **API Gateway REST API**: Complete API setup including:
-  - REST API with regional endpoint configuration
-  - `/advice` resource endpoint
-  - POST method with Lambda proxy integration
-  - OPTIONS method for CORS preflight requests
-  - API Gateway deployment and stage management
-- **DynamoDB Tables**: Two pay-per-request tables with proper tagging:
-  - User data table with `user_id` as primary key
-  - Plant definitions table with `plant_id` as primary key
-- **Lambda Permissions**: Allows API Gateway to invoke the Lambda function
-- **Environment Variables**: Automatically configured for:
-  - `USER_DATA_TABLE_NAME`: DynamoDB table name for user data
-  - `PLANT_DEFINITIONS_TABLE_NAME`: DynamoDB table name for plant definitions  
-  - `BEDROCK_REGION`: AWS region for Bedrock model access
-
-### Prerequisites
-- AWS CLI configured with appropriate permissions
-- Access to Amazon Bedrock (Nova Lite model) in your AWS account
-
-
-## API Gateway Integration
-
-The Lambda function supports HTTP API access through API Gateway integration. 
-
-### API Request Format
-
-When calling through API Gateway, send a POST request with JSON body containing only the user ID:
-
-```json
-{
-  "user_id": "test_user"
-}
-```
-
-### API Response Format
-
-The API returns a structured JSON response with enhanced metadata:
-
-**Success Response:**
-```json
-{
-  "statusCode": 200,
-  "advice": "Both plants have generally favorable conditions with some attention needed for humidity management and wind protection.",
-  "details": {
-    "Rose": "Current temperature is within ideal range. However, humidity is at 85% which may increase risk of black spot. Consider improving air circulation around your roses.",
-    "Grapevine": "Temperature conditions are suitable. Wind speeds are forecasted to reach 35 km/h tomorrow, which exceeds tolerance. Consider providing windbreak protection."
-  },
-  "timestamp": "2025-01-07T10:30:00Z",
-  "user_id": "test_user",
-  "weather_conditions": {
-    "temperature": 22,
-    "humidity": 65,
-    "condition": "partly_cloudy"
-  }
-}
-```
-
-**Error Response:**
-```json
-{
-  "statusCode": 404,
-  "error": "Not Found",
-  "message": "User not found: No user profile found for user_id: test_user",
-  "request_id": "abc-123-def-456",
-  "timestamp": "2025-01-07T10:30:00Z",
-  "user_id": "test_user"
-}
-```
-
-### Example API Usage
+The tests need no AWS credentials, no environment variables and no network access. Strands is stubbed in `tests/conftest.py`, and DynamoDB calls and the weather API are mocked.
 
 ```bash
-# Using curl to call the API (note the /dev/advice path structure)
-curl -X POST https://your-api-gateway-id.execute-api.region.amazonaws.com/dev/advice \
-  -H "Content-Type: application/json" \
-  -d '{"user_id": "test_user"}'
-
-# Handle CORS preflight (automatically handled by browsers)
-curl -X OPTIONS https://your-api-gateway-id.execute-api.region.amazonaws.com/dev/advice \
-  -H "Access-Control-Request-Method: POST" \
-  -H "Access-Control-Request-Headers: Content-Type"
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
+.venv/bin/python -m pytest
 ```
 
+`pytest.ini` limits collection to `tests/`, so the code in `legacy/` isn't run. Some useful variations:
 
+```bash
+# Guardrail tests only
+.venv/bin/python -m pytest tests/test_garden_tool_guardrails.py -v
 
-## DynamoDB Tables
-
-The CloudFormation template automatically creates **two DynamoDB tables**:
-
----
-
-### 1. `plant_database_users-dev`
-
-- **Primary Key**: `user_id` (String)
-- **Purpose**: Stores user location data and their plant lists
-
-#### Example item:
-
-```json
-{
-  "user_id": "test_user",
-  "latitude": "41.8967",
-  "longitude": "12.4822",
-  "plants": [
-    "plant#rose",
-    "plant#grapevine"
-  ]
-}
+# Stop at the first failure
+.venv/bin/python -m pytest -x
 ```
 
-### 2. `garden_plants-dev`
+## Configuration
 
-- **Primary Key**: `plant_id` (String)
-- **Purpose**: Stores detailed plant characteristics and requirements
+Copy the example file, edit it, and load it. Run `source .env` in every new terminal, because the variables don't persist between sessions. `.env` is git-ignored.
 
-#### Example item:
-
-```json
-{
-  "plant_id": "plant#rose",
-  "common_name": "Rose",
-  "scientific_name": "Rosa spp.",
-  "plant_type": "shrub",
-  "min_temp_c": -15,
-  "max_temp_c": 35,
-  "ideal_temp_range_c": [15, 26],
-  "frost_tolerance": true,
-  "sunlight_requirement": "full sun",
-  "max_daily_sunlight_hours": 10,
-  "min_daily_sunlight_hours": 6,
-  "watering_frequency_days": 3,
-  "soil_moisture_preference": "moist",
-  "rainfall_tolerance_mm_per_day": 25,
-  "ideal_humidity_range_percent": [40, 70],
-  "humidity_tolerance": "moderate",
-  "wind_tolerance_kmph": 30,
-  "requires_staking": false,
-  "soil_type_preference": "loamy",
-  "ph_preference": "slightly acidic",
-  "drainage_needs": "well-drained",
-  "shelter_requirement": false,
-  "growing_season": "spring-summer",
-  "dormant_season": "winter",
-  "last_frost_date_safe_planting": "2024-04-15",
-  "first_frost_date_end_of_growth": "2024-10-30",
-  "special_weather_notes": "Mulch in winter to protect roots in colder climates",
-  "common_weather_risks": "Black spot and mildew in high humidity",
-  "protection_methods": "Use windbreaks and fungicide in wet seasons",
-  "growth_stage": "vegetative"
-}
+```bash
+cp .env.example .env
+source .env
 ```
 
-## Work in Progress
-
-The following components are currently under development and not yet fully tested:
-
-- `frontend/` - Web-based user interface (vanilla HTML/CSS/JavaScript)
-- `scripts/` - Deployment and utility scripts  
-- `tests/` - Test suite for validation and integration testing
-
-
----
-
-## Authentication
-
-The `POST /advice` endpoint is protected by an Amazon Cognito JWT authorizer. Every request must include a valid Access Token in the `Authorization` header. Unauthenticated requests receive a `401` response before the Lambda function is ever invoked. `OPTIONS` preflight requests remain public.
-
-Get the User Pool ID and Client ID from the CloudFormation stack outputs:
-
-| Output key | Used for |
+| Variable | Meaning |
 |---|---|
-| `CognitoUserPoolId` | `UserPoolId` in the SDK config |
-| `CognitoUserPoolClientId` | `ClientId` in the SDK config |
+| `AWS_PROFILE` | AWS CLI profile (remove the line to use default credentials) |
+| `S3_BUCKET` | Bucket for the Lambda zip. It must be in `AWS_REGION` |
+| `AWS_REGION` | Region to deploy into |
+| `STACK_NAME` | CloudFormation stack name |
+| `ENV` | The template's `Environment` parameter. Allowed values: `dev`, `staging`, `prod` |
+| `BASE` | The API URL (the `ApiGatewayUrl` output). Filled in after the first deploy |
 
----
+The table names are fixed per environment (for example `GardenData-dev`), and so are the IAM role and Lambda names. You can't deploy two stacks with the same `ENV` into one account and region.
 
-### Sign-In Flow
+## Deploy
 
-Use the `amazon-cognito-identity-js` SDK (or AWS Amplify Auth). The `USER_SRP_AUTH` flow is preferred because the password is never sent in plaintext; `USER_PASSWORD_AUTH` is acceptable for local testing.
+### 1. Package the single zip
 
-```javascript
-import { CognitoUserPool, CognitoUser, AuthenticationDetails } from 'amazon-cognito-identity-js';
-
-const poolData = {
-  UserPoolId: process.env.REACT_APP_USER_POOL_ID,        // from CloudFormation output CognitoUserPoolId
-  ClientId: process.env.REACT_APP_USER_POOL_CLIENT_ID,   // from CloudFormation output CognitoUserPoolClientId
-};
-const userPool = new CognitoUserPool(poolData);
-
-function signIn(email, password) {
-  const user = new CognitoUser({ Username: email, Pool: userPool });
-  const authDetails = new AuthenticationDetails({ Username: email, Password: password });
-
-  return new Promise((resolve, reject) => {
-    user.authenticateUser(authDetails, {
-      onSuccess(session) {
-        // Store tokens in memory (avoid localStorage for security)
-        const accessToken = session.getAccessToken().getJwtToken();
-        const idToken = session.getIdToken().getJwtToken();
-        const refreshToken = session.getRefreshToken().getToken();
-        tokenStore.set({
-          accessToken,
-          idToken,
-          refreshToken,
-          expiresAt: session.getAccessToken().getExpiration(),
-        });
-        resolve(session);
-      },
-      onFailure(err) {
-        // Display error to user — do NOT store tokens
-        reject(err);
-      },
-      newPasswordRequired(userAttributes) {
-        // FORCE_CHANGE_PASSWORD — see section below
-        user.completeNewPasswordChallenge(newPassword, {}, this);
-      },
-    });
-  });
-}
-```
-
----
-
-### Calling the API
-
-Send the **Access Token** (not the ID Token) in the `Authorization` header. Refresh it proactively when it is within 60 seconds of expiry, and retry once on a `401` in case the token expired between the proactive check and the actual call.
-
-```javascript
-async function callAdviceEndpoint(body) {
-  let { accessToken, expiresAt } = tokenStore.get();
-
-  // Proactive refresh: renew if token expires within 60 seconds
-  if (Date.now() / 1000 > expiresAt - 60) {
-    accessToken = await refreshTokens();
-  }
-
-  const response = await fetch('/advice', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': accessToken,   // Access Token only — not the ID Token
-    },
-    body: JSON.stringify(body),
-  });
-
-  // Retry-once on 401 (token may have expired between the proactive check and this call)
-  if (response.status === 401) {
-    try {
-      accessToken = await refreshTokens();
-    } catch {
-      signOut();   // Refresh token expired — force re-login
-      throw new Error('Session expired. Please sign in again.');
-    }
-    return fetch('/advice', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': accessToken },
-      body: JSON.stringify(body),
-    });
-  }
-
-  return response;
-}
-
-async function refreshTokens() {
-  const { refreshToken } = tokenStore.get();
-  // Use the Cognito SDK RefreshToken flow; throws if the refresh token is expired or invalid
-  const newSession = await cognitoUser.refreshSession(refreshToken);
-  const newAccessToken = newSession.getAccessToken().getJwtToken();
-  tokenStore.update({
-    accessToken: newAccessToken,
-    expiresAt: newSession.getAccessToken().getExpiration(),
-  });
-  return newAccessToken;
-}
-```
-
----
-
-### FORCE_CHANGE_PASSWORD Handling
-
-When a user is created manually in the AWS Console their account starts in the `FORCE_CHANGE_PASSWORD` state. Their first sign-in triggers the `newPasswordRequired` callback instead of `onSuccess`. The frontend must:
-
-1. Show a "Set your permanent password" dialog.
-2. Collect a new password that satisfies the pool policy (≥8 characters, uppercase, lowercase, number, symbol).
-3. Call `user.completeNewPasswordChallenge(newPassword, {}, callbacks)`.
-4. If Cognito rejects the password (policy violation), show the error and let the user try again — the account stays in `FORCE_CHANGE_PASSWORD`.
-5. Once the challenge succeeds, Cognito issues `AccessToken`, `IdToken`, and `RefreshToken` and the normal sign-in flow resumes.
-
-Do not store tokens or consider the user authenticated until `completeNewPasswordChallenge` succeeds.
-
----
-
-### Manual User Creation (AWS Console)
-
-These steps let an administrator onboard users before self-service sign-up is available.
-
-#### Step 1 — Open the User Pool
-
-1. Sign into the AWS Console.
-2. Navigate to **Cognito → User Pools**.
-3. Click the user pool named `gardening-agent-user-pool-<env>`.
-
-#### Step 2 — Create the User
-
-1. Select the **Users** tab → **Create user**.
-2. **Invitation message**: choose *Send an email invitation* if SES is configured (optional).
-3. **Username**: enter the user's email address (the pool uses email as the username).
-4. **Temporary password**: enter a password that meets the pool policy (≥8 chars, upper, lower, number, symbol). The user is forced to change it on first login.
-5. **Email address**: confirm the address and tick **Mark email address as verified** so the user does not need a separate verification step.
-6. Click **Create user**. The user appears with status `FORCE_CHANGE_PASSWORD`.
-
-#### Step 3 — Note the Cognito `sub` UUID
-
-On the user's detail page, find **Attributes → sub**. Copy this UUID — you need it for the DynamoDB record in Step 4.
-
-#### Step 4 — Create the UserProfiles Record
-
-Create a record in the `UserProfiles-<env>` DynamoDB table that links the Cognito `sub` to a garden. You can do this via the DynamoDB Console (**Explore items → Create item**) or with the AWS CLI:
+The function has no `Architectures` setting in the template, so it runs on **x86_64**. The dependencies must be Linux wheels built for that architecture and Python 3.12, even if you package on a Mac. `boto3` is left out because the Lambda runtime provides it.
 
 ```bash
-aws dynamodb put-item \
-  --table-name UserProfiles-dev \
-  --item '{
-    "user_id":     {"S": "alice"},
-    "cognito_sub": {"S": "<sub-uuid>"},
-    "garden_id":   {"S": "garden_001"},
-    "display_name":{"S": "Alice"},
-    "email":       {"S": "alice@example.com"},
-    "latitude":    {"S": "51.5074"},
-    "longitude":   {"S": "-0.1278"},
-    "created_at":  {"S": "2026-01-15T10:00:00Z"}
-  }'
+rm -rf package function.zip
+python3 -m pip install -r requirements.txt -t package/ \
+  --platform manylinux2014_x86_64 \
+  --python-version 3.12 \
+  --implementation cp \
+  --only-binary=:all:
+cp -r src package/
+(cd package && zip -r ../function.zip . -x '*/__pycache__/*')
 ```
 
-The JSON record shape:
+`src/` goes at the root of the zip, because the handler is `src.api.router.lambda_handler`. Only `src/` is bundled, so `legacy/` and `tests/` stay out.
 
-```json
-{
-  "user_id": "alice",
-  "cognito_sub": "<sub-uuid>",
-  "garden_id": "garden_001",
-  "display_name": "Alice",
-  "email": "alice@example.com",
-  "latitude": "51.5074",
-  "longitude": "-0.1278",
-  "created_at": "2026-01-15T10:00:00Z"
+If you add `Architectures: [arm64]` to the function in the template, use `--platform manylinux2014_aarch64` instead.
+
+### 2. Create the S3 bucket and upload the zip
+
+Skip the first command if you already have a bucket in `$AWS_REGION`. Bucket names are globally unique.
+
+```bash
+aws s3 mb s3://$S3_BUCKET --region $AWS_REGION
+aws s3 cp function.zip s3://$S3_BUCKET/gardening-agent/function.zip --region $AWS_REGION
+```
+
+### 3. Deploy the CloudFormation stack
+
+```bash
+aws cloudformation deploy \
+  --template-file cloudformation/infrastructure.yaml \
+  --stack-name $STACK_NAME \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --region $AWS_REGION \
+  --parameter-overrides \
+      Environment=$ENV \
+      CodeS3Bucket=$S3_BUCKET \
+      CodeS3Key=gardening-agent/function.zip
+```
+
+`CodeS3Bucket` and `CodeS3Key` are the only required parameters. The others have defaults:
+
+| Parameter | Default | Notes |
+|---|---|---|
+| `Environment` | `dev` | `dev`, `staging` or `prod`. Becomes the table suffix and the API stage name |
+| `PlantDefinitionsTableName` | `garden_plants` | Species table (`garden_plants-<env>`) |
+| `GardenDataTableName` | `GardenData` | `GardenData-<env>` |
+| `UserProfilesTableName` | `UserProfiles` | `UserProfiles-<env>` |
+| `WateringScheduleTableName` | `WateringSchedule` | `WateringSchedule-<env>`, with a TTL on `ttl` |
+| `CareInstructionsTableName` | `CareInstructions` | `CareInstructions-<env>` |
+| `LambdaFunctionName` | `gardening-agent` | Prefix for the Cognito, API and IAM role names. The function itself is always `gardening-api-handler-<env>` |
+| `BedrockRegion` | `eu-west-2` | Region used for Nova Pro. The execution role may only invoke that model |
+
+`cloudformation/parameters/dev.json` holds a dev set of values (`Environment`, the species table, `LambdaFunctionName`, `BedrockRegion`, `CodeS3Bucket`, `CodeS3Key`) if you'd rather use `aws cloudformation create-stack --parameters file://...`. Replace its `CodeS3Bucket` placeholder first.
+
+The stack creates the Cognito user pool and client, the REST API with its stage, the Lambda with its execution role, and the five DynamoDB tables. It has no Function URL, and API Gateway is the only outside caller allowed to invoke the Lambda.
+
+### 4. Read the stack outputs
+
+```bash
+stack_output() {
+  aws cloudformation describe-stacks --stack-name $STACK_NAME --region $AWS_REGION \
+    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
 }
+
+export BASE=$(stack_output ApiGatewayUrl)           # ends in /api/v1
+export POOL_ID=$(stack_output CognitoUserPoolId)
+export CLIENT_ID=$(stack_output CognitoUserPoolClientId)
+echo $BASE
 ```
 
-`user_id` can be any human-readable key or the `sub` UUID itself. `cognito_sub` must match the value from Step 3 exactly.
+Put the `BASE` value in your `.env` as well. Other outputs: `ApiGatewayId`, `ApiGatewayStageName`, `LambdaFunctionName`, `LambdaFunctionArn`, `PlantDefinitionsTableName`, `PlantDefinitionsTableArn` and `IAMRoleArn`.
 
-#### Step 5 — Verify Access
+## Create a user and seed their garden
 
-Have the user sign in with their email and temporary password. After they set a permanent password through the `FORCE_CHANGE_PASSWORD` dialog, call `POST /advice` with the resulting `AccessToken`. The Lambda resolves the `UserProfiles` record via `cognito_sub`, finds `garden_id`, and returns advice for that garden.
+A signed-in user can only use the API once a UserProfiles item exists for their Cognito `sub`. The seed script creates it.
+
+### 1. Create the Cognito user
+
+The pool uses the email address as the username. The password must have at least 8 characters, with upper and lower case letters, a number and a symbol. Avoid commas in it, because step 3 passes it as a comma-separated list.
+
+```bash
+export USER_EMAIL=you@example.com
+export USER_PASSWORD='ChangeMe-123'
+
+aws cognito-idp admin-create-user \
+  --user-pool-id $POOL_ID \
+  --username $USER_EMAIL \
+  --user-attributes Name=email,Value=$USER_EMAIL Name=email_verified,Value=true \
+  --message-action SUPPRESS \
+  --region $AWS_REGION
+
+aws cognito-idp admin-set-user-password \
+  --user-pool-id $POOL_ID \
+  --username $USER_EMAIL \
+  --password "$USER_PASSWORD" \
+  --permanent \
+  --region $AWS_REGION
+```
+
+`--permanent` skips the `FORCE_CHANGE_PASSWORD` state, so the user can sign in straight away.
+
+### 2. Get the user's `sub`
+
+```bash
+export COGNITO_SUB=$(aws cognito-idp admin-get-user \
+  --user-pool-id $POOL_ID \
+  --username $USER_EMAIL \
+  --region $AWS_REGION \
+  --query "UserAttributes[?Name=='sub'].Value | [0]" --output text)
+echo $COGNITO_SUB
+```
+
+### 3. Get an ID token
+
+The app client allows `USER_PASSWORD_AUTH`, so a plain `initiate-auth` works. Use the **ID token**, not the access token. Tokens last about an hour, so run this again when calls start returning 401.
+
+```bash
+export ID_TOKEN=$(aws cognito-idp initiate-auth \
+  --auth-flow USER_PASSWORD_AUTH \
+  --client-id $CLIENT_ID \
+  --auth-parameters "USERNAME=$USER_EMAIL,PASSWORD=$USER_PASSWORD" \
+  --region $AWS_REGION \
+  --query 'AuthenticationResult.IdToken' --output text)
+```
+
+### 4. Seed the species and the demo garden
+
+The seed scripts use `boto3`, which is in the test virtualenv (see [Running the tests](#running-the-tests)). Seed the species first, because the demo plants refer to `plant#<name>` species IDs.
+
+```bash
+.venv/bin/python scripts/seed_species.py \
+  --table-name garden_plants-$ENV --region $AWS_REGION
+
+.venv/bin/python scripts/seed_demo_data.py \
+  --cognito-sub $COGNITO_SUB \
+  --email $USER_EMAIL \
+  --garden-table-name GardenData-$ENV \
+  --user-profiles-table-name UserProfiles-$ENV \
+  --region $AWS_REGION
+```
+
+`seed_demo_data.py` writes the Garden_Record (with a location), eight plants, action logs, and a UserProfiles item whose `user_id` is the sub. The garden ID defaults to `garden-<sub>`. The default location is London. Change it with `--city`, `--latitude` and `--longitude`, and the display name with `--display-name`. Add `--dry-run` to either script to print what it would write. Re-running the scripts overwrites the same items.
+
+### 5. Try it
+
+```bash
+curl -H "Authorization: Bearer $ID_TOKEN" "$BASE/plants"
+
+# Refresh the dashboard summary and today's watering tasks (returns 202)
+curl -X POST -H "Authorization: Bearer $ID_TOKEN" "$BASE/agent/session-open"
+curl -H "Authorization: Bearer $ID_TOKEN" "$BASE/dashboard/summary"
+```
+
+## Smoke test
+
+`scripts/smoke_test.sh` calls every endpoint with your ID token. It covers the 401 cases, plants, action logs, watering, the dashboard, care instructions and the full chat flow (POST, poll, DELETE).
+
+```bash
+BASE=$BASE ID_TOKEN=$ID_TOKEN ./scripts/smoke_test.sh
+```
+
+Run it against a dev stack. It leaves a few records behind, all marked `smoke-test`, and it prints their IDs at the end. The chat step waits for a real Bedrock reply, up to `CHAT_TIMEOUT` seconds (default 120). `SPECIES_ID` (default `plant#rose`) must exist in the species table. The script exits with 0 if every check passed.
+
+## API endpoints
+
+All routes are under `$BASE` (which ends in `/api/v1`) and need the `Authorization` header.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /plants`, `POST /plants`, `GET /plants/{instance_id}` | List, add and read plants |
+| `GET /plants/{instance_id}/action-logs`, `POST /plants/{instance_id}/action-logs` | A plant's action logs |
+| `GET /action-logs`, `PATCH /action-logs/{action_id}` | All logs (filter by `type`, `resolved`, `date`), and update `is_draft` or `image_refs` |
+| `POST`, `GET`, `DELETE /action-logs/{action_id}/chat` | Async chat: start a turn, poll it with `?turn_id=`, reset the thread |
+| `GET /watering/due`, `POST /watering/bulk-log` | Today's and overdue watering, and ticking plants off in bulk |
+| `GET /dashboard/summary`, `POST /agent/session-open` | The AI summary, and a refresh of it |
+| `GET /users/me`, `PATCH /users/me`, `GET /users/me/stats` | Profile (`name`, `location`) and garden statistics |
+| `GET /plants/{instance_id}/care-instructions`, `POST /care-instructions` | Read and submit care instructions |
+
+## Redeploying
+
+### Code-only changes (under `src/`)
+
+Repackage, upload and update the function. There's no need to touch the stack.
+
+```bash
+rm -rf package/src function.zip
+cp -r src package/
+(cd package && zip -r ../function.zip . -x '*/__pycache__/*')
+aws s3 cp function.zip s3://$S3_BUCKET/gardening-agent/function.zip --region $AWS_REGION
+aws lambda update-function-code \
+  --function-name gardening-api-handler-$ENV \
+  --s3-bucket $S3_BUCKET \
+  --s3-key gardening-agent/function.zip \
+  --region $AWS_REGION
+aws lambda wait function-updated --function-name gardening-api-handler-$ENV --region $AWS_REGION
+```
+
+If you changed `requirements.txt`, run the full [packaging step](#1-package-the-single-zip) instead of the first three lines.
+
+Re-running `aws cloudformation deploy` with the same `CodeS3Key` doesn't update the code, because CloudFormation sees no change. To deploy code through the stack, upload the zip under a new key (for example `gardening-agent/function-<version>.zip`) and pass that as `CodeS3Key`.
+
+### Template changes
+
+Re-run the [deploy command](#3-deploy-the-cloudformation-stack). If you added or changed API Gateway methods, also create a new API deployment, because CloudFormation doesn't redeploy the stage when only the methods changed:
+
+```bash
+aws apigateway create-deployment \
+  --rest-api-id $(stack_output ApiGatewayId) \
+  --stage-name $ENV \
+  --region $AWS_REGION
+```
+
+### If you changed a tool's parameters
+
+Saved chat threads contain tool calls in the old format, and Bedrock rejects them with an `invalid sequence as part of ToolUse` error. Reset each affected thread after deploying:
+
+```bash
+curl -X DELETE -H "Authorization: Bearer $ID_TOKEN" "$BASE/action-logs/<action_id>/chat"
+```
+
+## Teardown
+
+Delete the stack. This removes the Lambda, the API, the Cognito user pool **and its users**, the IAM role and all five DynamoDB tables **with their data**. The template sets no `DeletionPolicy` on the tables and has no retention or backup settings, so nothing is kept. Export anything you need first.
+
+```bash
+aws cloudformation delete-stack --stack-name $STACK_NAME --region $AWS_REGION
+aws cloudformation wait stack-delete-complete --stack-name $STACK_NAME --region $AWS_REGION
+```
+
+Some things sit outside the stack. Delete the Lambda's CloudWatch log group, and the code zip and bucket if you created the bucket only for this:
+
+```bash
+aws logs delete-log-group --log-group-name /aws/lambda/gardening-api-handler-$ENV --region $AWS_REGION
+aws s3 rm s3://$S3_BUCKET/gardening-agent/ --recursive
+aws s3 rb s3://$S3_BUCKET
+```
+
+## Out of scope
+
+This backend doesn't include:
+
+- Photo functionality: the S3 photo bucket, `POST /uploads/presign`, the photo endpoints, `POST /agent/analyse-photo`, and `diagnosis_card` content (chat replies return `"diagnosis_card": null`). The chat endpoint accepts `image_refs` and ignores it.
+- The nightly EventBridge watering job.
+- AI review of care instructions. `review_care_instruction` is a placeholder that only logs.
+- A garden-wide chat endpoint (`/agent/chat`). Chat is per action log.
+- The retired `/advice` endpoint, the old agent Lambda and the Lambda layer. They are kept in `legacy/` for reference only and aren't deployed.

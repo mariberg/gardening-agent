@@ -431,6 +431,50 @@ def get_watering_due() -> list:
     return result
 
 
+MAX_SESSION_NUDGES = 3
+
+
+def _tools_called(agent) -> Optional[set]:
+    """Return the names of the tools the agent has called, or None if unknown."""
+    messages = getattr(agent, "messages", None)
+    if not isinstance(messages, list):
+        return None
+    names = set()
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else []:
+            tool_use = block.get("toolUse") if isinstance(block, dict) else None
+            if isinstance(tool_use, dict) and tool_use.get("name"):
+                names.add(tool_use["name"])
+    return names
+
+
+def _nudge_until_saved(agent, garden_id: str) -> None:
+    """Re-prompt the agent if it ended its turn before saving the dashboard summary.
+
+    Nova Pro sometimes ends its turn after a planning note, with the save tools
+    never called. The save tools are what write data, so ask it to carry on, up
+    to MAX_SESSION_NUDGES times. The agent keeps its conversation, so the nudge
+    only has to say what is still missing.
+    """
+    for attempt in range(1, MAX_SESSION_NUDGES + 1):
+        called = _tools_called(agent)
+        if called is None or "save_dashboard_summary" in called:
+            return
+        missing = []
+        if "save_watering_tasks" not in called:
+            missing.append("save_watering_tasks (skip it if no plants are due)")
+        missing.append("save_dashboard_summary")
+        logger.warning(
+            "Agent session ended before saving the dashboard for garden_id=%s; nudge %d/%d",
+            garden_id, attempt, MAX_SESSION_NUDGES,
+        )
+        agent(
+            "You stopped before finishing. Do not describe a plan; call the tools now. "
+            "Still to do: " + ", then ".join(missing) + ". Use the data you already gathered."
+        )
+
+
 def run_session_open(garden_id: str) -> None:
     """Run the garden advisor agent for a session-open event.
 
@@ -477,6 +521,7 @@ def run_session_open(garden_id: str) -> None:
 
         logger.info("Starting agent session for garden_id=%s", garden_id)
         agent(prompt)
+        _nudge_until_saved(agent, garden_id)
         logger.info("Agent session complete for garden_id=%s", garden_id)
 
     except Exception as exc:  # noqa: BLE001
