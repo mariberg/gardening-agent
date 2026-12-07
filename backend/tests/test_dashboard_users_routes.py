@@ -167,7 +167,7 @@ class TestGetMe:
             "user_id": "user-123",
             "name": "Alice",
             "email": "alice@example.com",
-            "location": {"latitude": 51.5, "longitude": -0.1},
+            "location": {"latitude": 51.5, "longitude": -0.1, "city": "London"},
             "created_at": "2024-01-01T00:00:00Z",
         }
         assert isinstance(result["location"]["latitude"], float)
@@ -323,7 +323,9 @@ class TestPatchMe:
         """Req 9.1 — response shape unchanged; location read back from the Garden_Record."""
         result, _, mock_gd = self._call({"name": "Dave"})
         assert set(result) == {"user_id", "name", "email", "location", "created_at"}
-        assert result["location"] == {"latitude": 51.5, "longitude": -0.1}
+        assert result["location"] == {
+            "latitude": 51.5, "longitude": -0.1, "city": "London",
+        }
         mock_gd.get_garden_metadata.assert_called_once_with("g-1")
 
     def test_raises_400_when_no_fields_provided(self):
@@ -427,7 +429,9 @@ class TestUsersThroughRouter:
         assert set(body) == _USER_FIELDS
         assert body["user_id"] == ROUTE_TEST_SUB
         assert body["name"] == "Alice"
-        assert body["location"] == {"latitude": 51.5, "longitude": -0.1}
+        assert body["location"] == {
+            "latitude": 51.5, "longitude": -0.1, "city": "London",
+        }
         dal.garden_data.get_garden_metadata.assert_called_once_with(ROUTE_TEST_GARDEN)
 
     def test_get_stats_200_shape(self, api, dal):

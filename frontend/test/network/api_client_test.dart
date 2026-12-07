@@ -13,7 +13,7 @@ class _StubAuthService implements AuthService {
   _StubAuthService();
 
   @override
-  Future<String> getValidAccessToken() async => 'test-token';
+  Future<String> getValidIdToken() async => 'test-token';
 
   @override
   Future<void> signOut() async {}

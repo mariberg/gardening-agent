@@ -378,12 +378,30 @@ class TestWateringDue:
         first, second = body["due_plants"]
         assert set(first) == {
             "instance_id", "nickname", "emoji", "garden_location", "status",
-            "next_watering_date", "days_overdue", "watered_today",
+            "status_label", "next_watering_date", "days_overdue", "watered_today",
         }
         assert first["instance_id"] == "p-1" and first["nickname"] == "Rosie"
         assert first["days_overdue"] == 3 and first["watered_today"] is False
         assert first["next_watering_date"] == overdue.isoformat()
         assert second["days_overdue"] == 0 and second["watered_today"] is True
+
+    def test_joins_plant_fields_into_due_plants(self, api, dal):
+        today = datetime.now(timezone.utc).date()
+        dal.watering_schedule.list_due.return_value = [
+            {"scheduled_date_instance_id": f"{today}#p-1", "instance_id": "p-1",
+             "plant_nickname": "Rosie", "completed": False},
+        ]
+        dal.garden_data.list_plants.return_value = [
+            _plant("p-1", emoji="🌹", garden_location="South Bed"),
+        ]
+        status, body = api("GET", "/api/v1/watering/due")
+        assert status == 200
+        dal.garden_data.list_plants.assert_called_once_with(GARDEN)
+        (plant,) = body["due_plants"]
+        assert plant["emoji"] == "🌹"
+        assert plant["garden_location"] == "South Bed"
+        assert plant["status"] == "needs_attention"
+        assert plant["status_label"] == "Needs attention"
 
     def test_empty_schedule(self, api, dal):
         status, body = api("GET", "/api/v1/watering/due")

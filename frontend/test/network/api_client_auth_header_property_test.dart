@@ -6,7 +6,7 @@
 /// For any HTTP method (GET, POST, PATCH) and any backend-targeted path,
 /// the request dispatched by [ApiClient] must include an
 /// `Authorization: Bearer <token>` header where `<token>` is exactly the
-/// value returned by [AuthService.getValidAccessToken].
+/// value returned by [AuthService.getValidIdToken].
 library;
 
 import 'package:glados/glados.dart';
@@ -27,7 +27,7 @@ class _StubAuthService implements AuthService {
   const _StubAuthService(this.token);
 
   @override
-  Future<String> getValidAccessToken() async => token;
+  Future<String> getValidIdToken() async => token;
 
   @override
   Future<void> signOut() async {}
@@ -80,7 +80,10 @@ Future<Map<String, String>> _captureHeaders({
   Map<String, String>? capturedHeaders;
 
   final mock = MockClient((request) async {
-    capturedHeaders = Map<String, String>.from(request.headers);
+    // Header names are case-insensitive; normalise so lookups are stable.
+    capturedHeaders = {
+      for (final e in request.headers.entries) e.key.toLowerCase(): e.value,
+    };
     return http.Response('{}', 200);
   });
 

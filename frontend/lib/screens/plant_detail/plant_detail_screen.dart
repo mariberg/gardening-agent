@@ -28,6 +28,14 @@ class PlantDetailScreen extends StatefulWidget {
 class _PlantDetailScreenState extends State<PlantDetailScreen> {
   late Future<PlantInstance> _plantFuture;
 
+  /// Last successfully loaded plant, shown while a refresh is in flight so the
+  /// screen doesn't flash a spinner.
+  PlantInstance? _lastPlant;
+
+  /// Bumped after a log is added. The tabs are keyed on it, so each one is
+  /// rebuilt and reloads its own data.
+  int _refreshCount = 0;
+
   static const _tabs = <String>['Overview', 'History', 'Photos', 'Care'];
 
   @override
@@ -37,14 +45,29 @@ class _PlantDetailScreenState extends State<PlantDetailScreen> {
     _plantFuture = repo.getPlantById(widget.plantInstanceId);
   }
 
+  /// Opens the log sheet and, if a log was created, reloads the plant and all
+  /// tabs so the new entry shows up without a manual refresh.
+  Future<void> _logAction(PlantInstance plant) async {
+    final created = await LogActionSheet.show(context, plant: plant);
+    if (created == null || !mounted) return;
+
+    final repo = RepositoryProvider.of<PlantRepository>(context);
+    setState(() {
+      _refreshCount++;
+      _plantFuture = repo.getPlantById(widget.plantInstanceId);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
       length: _tabs.length,
       child: FutureBuilder<PlantInstance>(
         future: _plantFuture,
+        initialData: _lastPlant,
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
+          if (snapshot.connectionState == ConnectionState.waiting &&
+              snapshot.data == null) {
             return const Scaffold(
               body: Center(child: CircularProgressIndicator()),
             );
@@ -57,6 +80,7 @@ class _PlantDetailScreenState extends State<PlantDetailScreen> {
           }
 
           final plant = snapshot.data!;
+          _lastPlant = plant;
 
           return Scaffold(
             body: NestedScrollView(
@@ -83,17 +107,21 @@ class _PlantDetailScreenState extends State<PlantDetailScreen> {
               },
               body: TabBarView(
                 children: [
-                  OverviewTab(plant: plant),
-                  HistoryTab(plant: plant),
-                  PhotosTab(plant: plant),
-                  CareTab(plant: plant),
+                  OverviewTab(
+                    key: ValueKey('overview-$_refreshCount'),
+                    plant: plant,
+                    onLogAction: () => _logAction(plant),
+                  ),
+                  HistoryTab(
+                      key: ValueKey('history-$_refreshCount'), plant: plant),
+                  PhotosTab(
+                      key: ValueKey('photos-$_refreshCount'), plant: plant),
+                  CareTab(key: ValueKey('care-$_refreshCount'), plant: plant),
                 ],
               ),
             ),
             floatingActionButton: FloatingActionButton.extended(
-              onPressed: () {
-                LogActionSheet.show(context, plant: plant);
-              },
+              onPressed: () => _logAction(plant),
               backgroundColor: AppColors.darkGreen,
               foregroundColor: Colors.white,
               label: const Text('+ Log action'),

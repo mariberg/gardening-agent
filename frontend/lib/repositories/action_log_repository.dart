@@ -12,9 +12,16 @@ abstract class ActionLogRepository {
   /// PATCH /api/v1/action-logs/{actionId}
   Future<void> updateLog(String actionId, Map<String, dynamic> patch);
 
-  /// POST /api/v1/action-logs/{actionId}/chat
+  /// POST /api/v1/action-logs/{actionId}/chat (202 + turn_id), then polls
+  /// GET /api/v1/action-logs/{actionId}/chat?turn_id=... until the turn is
+  /// done or errors. Throws [ApiException] on error or timeout.
   Future<ChatResponse> chatMessage(String actionId, String message,
       {List<String> imageRefs = const []});
+
+  /// DELETE /api/v1/action-logs/{actionId}/chat
+  ///
+  /// Deletes the chat thread for the given action log.
+  Future<void> resetChat(String actionId);
 
   /// GET /api/v1/action-logs?type=...&resolved=...&date=...
   Future<List<ActionLogEntry>> getFilteredLogs({

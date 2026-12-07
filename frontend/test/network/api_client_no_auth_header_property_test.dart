@@ -30,7 +30,7 @@ const _backendBase = 'https://api.example.com';
 /// the token is NOT present on non-backend requests.
 class _StubAuthService implements AuthService {
   @override
-  Future<String> getValidAccessToken() async => 'should-not-appear-token';
+  Future<String> getValidIdToken() async => 'should-not-appear-token';
 
   @override
   Future<void> signOut() async {}

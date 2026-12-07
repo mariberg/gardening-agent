@@ -16,10 +16,13 @@ import '../../../widgets/timeline_entry.dart';
 /// instructions for the given [plant]. Data is loaded from repositories
 /// via [RepositoryProvider].
 class OverviewTab extends StatefulWidget {
-  const OverviewTab({super.key, required this.plant});
+  const OverviewTab({super.key, required this.plant, this.onLogAction});
 
   /// The plant instance whose overview is displayed.
   final PlantInstance plant;
+
+  /// Called when the "+ Log action" link in the care history header is tapped.
+  final VoidCallback? onLogAction;
 
   @override
   State<OverviewTab> createState() => _OverviewTabState();
@@ -78,9 +81,7 @@ class _OverviewTabState extends State<OverviewTab> {
             _SectionHeader(
               title: 'Care history',
               actionLabel: '+ Log action',
-              onActionTap: () {
-                // Will open LogActionSheet in a later task.
-              },
+              onActionTap: () => widget.onLogAction?.call(),
             ),
             const SizedBox(height: 12),
 

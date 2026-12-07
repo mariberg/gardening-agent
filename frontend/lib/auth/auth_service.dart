@@ -25,7 +25,12 @@ abstract class AuthService {
   /// [TokenStore] and sets state to `unauthenticated`.
   Future<void> signOut();
 
-  /// Returns a valid access token, refreshing automatically if needed.
+  /// Returns a valid Cognito **ID token**, refreshing automatically if needed.
+  ///
+  /// The backend's API Gateway uses a `COGNITO_USER_POOLS` authorizer without
+  /// OAuth scopes, which accepts only ID tokens (an access token is rejected
+  /// with 401). The ID token also carries the `sub` claim the backend uses to
+  /// resolve the caller's garden.
   ///
   /// Performs a token refresh when the stored access token will expire within
   /// 5 minutes or has already expired. Uses a [Completer]-based mutex so that
@@ -33,7 +38,7 @@ abstract class AuthService {
   ///
   /// Throws [AuthException] if no valid token can be obtained (e.g. no session
   /// exists or the refresh token is expired/invalid).
-  Future<String> getValidAccessToken();
+  Future<String> getValidIdToken();
 }
 
 /// Exception thrown by [AuthService] when an authentication operation fails

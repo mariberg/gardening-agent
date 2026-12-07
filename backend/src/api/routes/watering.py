@@ -5,9 +5,10 @@ from datetime import date, datetime, timezone
 
 from aws_lambda_powertools.event_handler.api_gateway import Router
 
-from src.api.dal import watering_schedule
+from src.api.dal import garden_data, watering_schedule
 from src.api.errors import ApiError
 from src.api.middleware import require_garden
+from src.api.routes.plants import _status_label
 from src.api.services import garden_service
 
 logger = logging.getLogger(__name__)
@@ -21,7 +22,9 @@ def get_watering_due(garden_id: str, user_id: str):
     """Return today's watering tasks plus incomplete overdue tasks (last 30 days).
 
     ``watering_schedule.list_due`` runs a single key-range query and filters
-    in code; this handler only maps items to the ``due_plants`` shape.
+    in code. Watering_Task items only carry the instance id and nickname, so the
+    plant's emoji, location and status are joined in from the garden's plants
+    (one extra query) to give the app the full ``due_plants`` shape.
 
     Requirements: 8.1
     """
@@ -29,6 +32,12 @@ def get_watering_due(garden_id: str, user_id: str):
     today_str = today_date.isoformat()
 
     items = watering_schedule.list_due(garden_id, today_str)
+    plants_by_id = {}
+    if items:
+        for plant in garden_data.list_plants(garden_id):
+            sort_key = plant.get("sort_key", "")
+            if sort_key.startswith("PLANT#"):
+                plants_by_id[sort_key.removeprefix("PLANT#")] = plant
 
     due_plants = []
     for item in items:
@@ -44,16 +53,21 @@ def get_watering_due(garden_id: str, user_id: str):
         except (ValueError, TypeError):
             days_overdue = 0
 
+        plant = plants_by_id.get(instance_id, {})
+        status = plant.get("status", item.get("status"))
         completed = item.get("completed", False)
         watered_today = bool(completed is True and scheduled_date_str == today_str)
 
         due_plants.append(
             {
                 "instance_id": instance_id,
-                "nickname": item.get("plant_nickname"),
-                "emoji": item.get("emoji", None),
-                "garden_location": item.get("garden_location", None),
-                "status": item.get("status", None),
+                "nickname": item.get("plant_nickname") or plant.get("nickname"),
+                "emoji": plant.get("emoji", item.get("emoji")),
+                "garden_location": plant.get(
+                    "garden_location", item.get("garden_location")
+                ),
+                "status": status,
+                "status_label": _status_label(status),
                 "next_watering_date": scheduled_date_str,
                 "days_overdue": days_overdue,
                 "watered_today": watered_today,

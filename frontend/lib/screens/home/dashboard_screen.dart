@@ -154,11 +154,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (cubitState is HomeLoaded) {
       summary = cubitState.summary;
     } else {
-      summary = DashboardSummary(
-        aiSummaryText: null,
-        weatherChips: const [],
-        generatedAt: DateTime.utc(2020),
-      );
+      summary = const DashboardSummary.empty();
     }
 
     // For fallback / exception-exhausted case, override the summary text.

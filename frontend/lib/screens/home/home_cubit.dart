@@ -77,11 +77,15 @@ class HomeSummaryFallback extends HomeState {
 ///    retry. On the final failure: emit [HomeSummaryFallback] and cancel the
 ///    timer.
 class HomeCubit extends ChangeNotifier {
-  HomeCubit(this._repo);
+  HomeCubit(this._repo, {int maxPolls = defaultMaxPolls}) : _maxPolls = maxPolls;
 
   final DashboardRepository _repo;
 
-  static const int _maxPolls = 3;
+  /// Default number of 5-second retries (~100 s). The backend generates the
+  /// summary asynchronously with a Bedrock agent, which can take over a minute.
+  static const int defaultMaxPolls = 20;
+
+  final int _maxPolls;
 
   HomeState _state = const HomeInitial();
   Timer? _pollTimer;

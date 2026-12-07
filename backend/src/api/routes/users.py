@@ -37,14 +37,19 @@ def _build_user_response(profile: dict, garden: Optional[dict]) -> dict:
     Garden_Record. The shape is unchanged from the original contract.
     """
     garden = garden or {}
+    location = {
+        "latitude": _to_float(garden.get("latitude")),
+        "longitude": _to_float(garden.get("longitude")),
+    }
+    # ``city`` is optional and additive: the app shows it as the place name and
+    # falls back to the coordinates when it is absent.
+    if garden.get("city"):
+        location["city"] = garden["city"]
     return {
         "user_id": profile["user_id"],
         "name": profile.get("display_name"),
         "email": profile.get("email"),
-        "location": {
-            "latitude": _to_float(garden.get("latitude")),
-            "longitude": _to_float(garden.get("longitude")),
-        },
+        "location": location,
         "created_at": profile.get("created_at"),
     }
 

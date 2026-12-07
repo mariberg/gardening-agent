@@ -39,7 +39,7 @@ class _StubAuthService implements AuthService {
   static const sentinelToken = 'SENTINEL-SHOULD-NOT-APPEAR';
 
   @override
-  Future<String> getValidAccessToken() async => sentinelToken;
+  Future<String> getValidIdToken() async => sentinelToken;
 
   @override
   Future<void> signOut() async {}

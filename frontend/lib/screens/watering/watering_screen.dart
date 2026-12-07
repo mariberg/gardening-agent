@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import '../../data/repository_provider.dart';
-import '../../models/action_log_entry.dart';
 import '../../models/plant_instance.dart';
 import '../../repositories/action_log_repository.dart';
 import '../../repositories/plant_repository.dart';
+import '../../repositories/watering_repository.dart';
 import 'widgets/bulk_action_bar.dart';
 import 'widgets/confirmation_sheet.dart';
 import 'widgets/section_header.dart';
@@ -143,21 +143,30 @@ class _WateringScreenState extends State<WateringScreen> {
     );
   }
 
-  /// Creates an ActionLogEntry for each selected plant and transitions
-  /// them to the done state (Req 5.4, 6.1, 6.3).
+  /// Logs watering for all selected plants with one `POST /watering/bulk-log`
+  /// call, then transitions them to the done state (Req 5.4, 6.1, 6.3).
+  ///
+  /// The backend writes the `watered` logs, completes today's watering tasks and
+  /// advances each plant's `next_watering_date`, so a plant stops showing as
+  /// due once it has been watered.
   Future<void> _confirmWatering() async {
-    final repo = RepositoryProvider.of<ActionLogRepository>(context);
-    for (final id in _selectedIds) {
-      await repo.createLog(ActionLogEntry(
-        actionId: 'log-${DateTime.now().millisecondsSinceEpoch}-$id',
-        instanceId: id,
-        actionType: ActionType.watered,
-        loggedBy: LoggedBy.user,
-        occurredAt: DateTime.now(),
-      ));
+    final wateringRepo = RepositoryProvider.of<WateringRepository>(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final ids = _selectedIds.toList();
+    try {
+      await wateringRepo.bulkLog(
+        instanceIds: ids,
+        occurredAt: DateTime.now().toUtc(),
+      );
+    } catch (_) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text("Couldn't log watering. Please try again.")),
+      );
+      return;
     }
+    if (!mounted) return;
     setState(() {
-      _justWateredIds.addAll(_selectedIds);
+      _justWateredIds.addAll(ids);
       _selectedIds.clear();
     });
   }

@@ -66,13 +66,13 @@ class MockAuthService implements AuthService {
   }
 
   @override
-  Future<String> getValidAccessToken() async {
+  Future<String> getValidIdToken() async {
     final tokens = await _tokenStore.readTokens();
     if (tokens == null) {
       _notifier.setState(const AuthState.unauthenticated());
       throw const AuthException('No session');
     }
-    return tokens.accessToken;
+    return tokens.idToken;
   }
 
   @override

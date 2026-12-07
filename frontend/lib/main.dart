@@ -140,22 +140,46 @@ class _GardenAppState extends State<GardenApp> {
     );
   }
 
-  static Route<dynamic>? _onGenerateRoute(RouteSettings settings) {
+  /// Reads a route argument that may be a plain `String` (the id itself) or a
+  /// `Map` containing [key]. Returns null when it is missing, which happens
+  /// when the browser reloads on a deep link such as `/plant-detail`: the URL
+  /// is restored but the in-memory arguments are gone.
+  static String? _routeArg(RouteSettings settings, String key) {
+    final args = settings.arguments;
+    if (args is String) return args;
+    if (args is Map) {
+      final value = args[key];
+      if (value is String) return value;
+    }
+    return null;
+  }
+
+  Route<dynamic> _homeRoute() => MaterialPageRoute(
+        builder: (_) => RouteGuard(sessionService: _sessionService),
+        settings: const RouteSettings(name: '/'),
+      );
+
+  Route<dynamic>? _onGenerateRoute(RouteSettings settings) {
     switch (settings.name) {
       case '/plant-detail':
-        final args = settings.arguments as Map<String, String>;
+        final plantInstanceId = _routeArg(settings, 'plantInstanceId');
+        // No id (e.g. after a browser refresh): fall back to the home screen.
+        if (plantInstanceId == null) return _homeRoute();
         return MaterialPageRoute(
-          builder: (_) => PlantDetailScreen(
-            plantInstanceId: args['plantInstanceId']!,
-          ),
+          builder: (_) => PlantDetailScreen(plantInstanceId: plantInstanceId),
           settings: settings,
         );
       case '/photo-detail':
-        final args = settings.arguments as Map<String, String>;
+        final args = settings.arguments;
+        final photoId = args is Map ? args['photoId'] : null;
+        final plantInstanceId = args is Map ? args['plantInstanceId'] : null;
+        if (photoId is! String || plantInstanceId is! String) {
+          return _homeRoute();
+        }
         return MaterialPageRoute(
           builder: (_) => PhotoDetailView(
-            photoId: args['photoId']!,
-            plantInstanceId: args['plantInstanceId']!,
+            photoId: photoId,
+            plantInstanceId: plantInstanceId,
           ),
           settings: settings,
         );

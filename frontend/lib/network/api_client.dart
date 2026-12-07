@@ -53,7 +53,7 @@ class ApiException implements Exception {
       'ApiException($statusCode, ${apiError.error}): ${apiError.message}';
 }
 
-/// HTTP client that injects Cognito access tokens into backend requests and
+/// HTTP client that injects Cognito ID tokens into backend requests and
 /// handles HTTP 401 responses with a single token-refresh retry.
 ///
 /// Requirements 5.1–5.6.
@@ -97,6 +97,13 @@ class ApiClient {
   }) =>
       _send('PATCH', path, body: body, headers: headers);
 
+  /// Sends an HTTP DELETE request to [path] (appended to [_baseUrl]).
+  Future<http.Response> delete(
+    String path, {
+    Map<String, String>? headers,
+  }) =>
+      _send('DELETE', path, headers: headers);
+
   /// PUTs raw bytes directly to an arbitrary [url] without injecting an
   /// Authorization header. Used exclusively for S3 presigned uploads.
   ///
@@ -132,8 +139,8 @@ class ApiClient {
     final allHeaders = Map<String, String>.from(headers ?? {});
 
     if (_isBackendUrl(url)) {
-      // Requirement 5.1: attach access token before dispatching the request.
-      final token = await _authService.getValidAccessToken();
+      // Requirement 5.1: attach ID token (see AuthService.getValidIdToken) before dispatching the request.
+      final token = await _authService.getValidIdToken();
       allHeaders['Authorization'] = 'Bearer $token';
     }
 
@@ -142,7 +149,7 @@ class ApiClient {
     // Requirement 2.4: handle 401 with token-refresh retry before error parsing.
     if (response.statusCode == 401 && _isBackendUrl(url)) {
       try {
-        final newToken = await _authService.getValidAccessToken();
+        final newToken = await _authService.getValidIdToken();
         allHeaders['Authorization'] = 'Bearer $newToken';
         final retryResponse =
             await _executeRequest(method, url, allHeaders, body);

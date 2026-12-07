@@ -226,11 +226,11 @@ class CognitoAuthService implements AuthService {
   }
 
   // ---------------------------------------------------------------------------
-  // Token refresh / getValidAccessToken (Requirements 4.1–4.5)
+  // Token refresh / getValidIdToken (Requirements 4.1–4.5)
   // ---------------------------------------------------------------------------
 
   @override
-  Future<String> getValidAccessToken() async {
+  Future<String> getValidIdToken() async {
     final tokens = await _tokenStore.readTokens();
     if (tokens == null) {
       _notifier.setState(const AuthState.unauthenticated());
@@ -238,7 +238,7 @@ class CognitoAuthService implements AuthService {
     }
 
     if (!isRefreshRequired(tokens.accessTokenExpiry, DateTime.now().toUtc())) {
-      return tokens.accessToken;
+      return tokens.idToken;
     }
 
     // Refresh needed — use mutex to coalesce concurrent callers (Req 4.5).
@@ -272,8 +272,8 @@ class CognitoAuthService implements AuthService {
         refreshTokenExpiry: tokens.refreshTokenExpiry,
       );
 
-      _refreshCompleter!.complete(newAccessToken);
-      return newAccessToken;
+      _refreshCompleter!.complete(newIdToken);
+      return newIdToken;
     } catch (e) {
       await _tokenStore.deleteTokens();
       _notifier.setState(const AuthState.unauthenticated());

@@ -279,12 +279,12 @@ void main() {
         expect(json.containsKey('nickname'), isTrue);
         expect(json.containsKey('emoji'), isTrue);
         expect(json.containsKey('garden_location'), isTrue);
-        expect(json.containsKey('planted_date'), isTrue);
+        expect(json.containsKey('planted_at'), isTrue);
         expect(json.containsKey('status'), isTrue);
         expect(json.containsKey('status_label'), isTrue);
         expect(json.containsKey('next_watering_date'), isTrue);
         expect(json.containsKey('sun_requirement'), isTrue);
-        expect(json.containsKey('species_name'), isTrue);
+        expect(json.containsKey('species_common_name'), isTrue);
         expect(json.containsKey('species_latin_name'), isTrue);
         expect(json.containsKey('ai_insight_text'), isTrue);
         expect(json.containsKey('updated_at'), isTrue);

@@ -20,7 +20,7 @@ import 'package:garden_app/auth/auth_service.dart';
 
 class _StubAuthService implements AuthService {
   @override
-  Future<String> getValidAccessToken() async => 'stub-token';
+  Future<String> getValidIdToken() async => 'stub-token';
 
   @override
   Future<void> signOut() async {}
@@ -34,14 +34,14 @@ class _StubAuthService implements AuthService {
 // ---------------------------------------------------------------------------
 
 /// An [AuthService] stub that always returns [token] from
-/// [getValidAccessToken]. Allows property tests to drive arbitrary token
+/// [getValidIdToken]. Allows property tests to drive arbitrary token
 /// values and verify they appear verbatim in the `Authorization` header.
 class _TokenAuthService implements AuthService {
   final String token;
   _TokenAuthService(this.token);
 
   @override
-  Future<String> getValidAccessToken() async => token;
+  Future<String> getValidIdToken() async => token;
 
   @override
   Future<void> signOut() async {}

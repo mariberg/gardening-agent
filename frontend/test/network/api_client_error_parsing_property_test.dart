@@ -31,7 +31,7 @@ import 'package:garden_app/auth/auth_service.dart';
 
 class _StubAuthService implements AuthService {
   @override
-  Future<String> getValidAccessToken() async => 'stub-token';
+  Future<String> getValidIdToken() async => 'stub-token';
 
   @override
   Future<void> signOut() async {}

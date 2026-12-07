@@ -4,6 +4,7 @@ import '../../../models/action_log_entry.dart';
 import '../../../models/plant_instance.dart';
 import '../../../repositories/action_log_repository.dart';
 import '../../../widgets/timeline_entry.dart';
+import '../../chat/action_log_chat_screen.dart';
 
 /// Full paginated timeline of all action log entries for a plant instance.
 ///
@@ -99,9 +100,26 @@ class _HistoryTabState extends State<HistoryTab> {
           );
         }
 
-        return TimelineEntry(
-          entry: _entries[index],
-          isLast: index == _entries.length - 1 && !_hasMore,
+        final entry = _entries[index];
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: InkWell(
+                onTap: () => ActionLogChatScreen.show(context, entry),
+                child: TimelineEntry(
+                  entry: entry,
+                  isLast: index == _entries.length - 1 && !_hasMore,
+                ),
+              ),
+            ),
+            IconButton(
+              key: Key('history_chat_button_${entry.actionId}'),
+              icon: const Icon(Icons.chat_bubble_outline),
+              tooltip: 'Chat about this entry',
+              onPressed: () => ActionLogChatScreen.show(context, entry),
+            ),
+          ],
         );
       },
     );

@@ -18,26 +18,39 @@ class WeatherChip {
 class DashboardSummary {
   final String? aiSummaryText;
   final List<WeatherChip> weatherChips;
-  final DateTime generatedAt;
+
+  /// Null when the backend has no cached summary yet (e.g. a `session_open`
+  /// task was just triggered and has not finished).
+  final DateTime? generatedAt;
 
   const DashboardSummary({
     required this.aiSummaryText,
     required this.weatherChips,
-    required this.generatedAt,
+    this.generatedAt,
   });
 
-  factory DashboardSummary.fromJson(Map<String, dynamic> json) =>
-      DashboardSummary(
-        aiSummaryText: json['ai_summary_text'] as String?,
-        weatherChips: (json['weather_chips'] as List<dynamic>? ?? [])
-            .map((e) => WeatherChip.fromJson(e as Map<String, dynamic>))
-            .toList(),
-        generatedAt: DateTime.parse(json['generated_at'] as String),
-      );
+  /// An empty summary with no text, chips or timestamp. Used while the
+  /// dashboard summary is still being prepared.
+  const DashboardSummary.empty()
+      : aiSummaryText = null,
+        weatherChips = const [],
+        generatedAt = null;
+
+  factory DashboardSummary.fromJson(Map<String, dynamic> json) {
+    final generatedAtRaw = json['generated_at'];
+    return DashboardSummary(
+      aiSummaryText: json['ai_summary_text'] as String?,
+      weatherChips: (json['weather_chips'] as List<dynamic>? ?? [])
+          .map((e) => WeatherChip.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      generatedAt:
+          generatedAtRaw is String ? DateTime.tryParse(generatedAtRaw) : null,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'ai_summary_text': aiSummaryText,
         'weather_chips': weatherChips.map((c) => c.toJson()).toList(),
-        'generated_at': generatedAt.toIso8601String(),
+        'generated_at': generatedAt?.toIso8601String(),
       };
 }

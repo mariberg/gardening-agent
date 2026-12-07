@@ -55,7 +55,7 @@ class _NullSummaryRepository implements DashboardRepository {
 /// Returns the final [callCount] on the repository after all ticks.
 int _runPollingCycles(int attempts) {
   final repo = _NullSummaryRepository();
-  final cubit = HomeCubit(repo);
+  final cubit = HomeCubit(repo, maxPolls: 3);
 
   late int finalCallCount;
 
@@ -122,7 +122,7 @@ void main() {
       'initial load only (0 extra ticks) → called exactly 1 time',
       () {
         final repo = _NullSummaryRepository();
-        final cubit = HomeCubit(repo);
+        final cubit = HomeCubit(repo, maxPolls: 3);
 
         fakeAsync((fake) {
           cubit.loadDashboard();
@@ -138,7 +138,7 @@ void main() {
       '1 extra tick (first retry) → called exactly 2 times',
       () {
         final repo = _NullSummaryRepository();
-        final cubit = HomeCubit(repo);
+        final cubit = HomeCubit(repo, maxPolls: 3);
 
         fakeAsync((fake) {
           cubit.loadDashboard();
@@ -156,7 +156,7 @@ void main() {
       '3 extra ticks (all retries) → called exactly 4 times',
       () {
         final repo = _NullSummaryRepository();
-        final cubit = HomeCubit(repo);
+        final cubit = HomeCubit(repo, maxPolls: 3);
 
         fakeAsync((fake) {
           cubit.loadDashboard();
@@ -178,7 +178,7 @@ void main() {
       'no further timer fires after the 4th call (retries exhausted)',
       () {
         final repo = _NullSummaryRepository();
-        final cubit = HomeCubit(repo);
+        final cubit = HomeCubit(repo, maxPolls: 3);
 
         fakeAsync((fake) {
           cubit.loadDashboard();
@@ -214,7 +214,7 @@ void main() {
       'final state is HomeLoaded with summaryFallback: true after retries exhausted',
       () {
         final repo = _NullSummaryRepository();
-        final cubit = HomeCubit(repo);
+        final cubit = HomeCubit(repo, maxPolls: 3);
 
         fakeAsync((fake) {
           cubit.loadDashboard();
@@ -245,11 +245,11 @@ void main() {
       () {
         int callCount = 0;
         final repo = _NullSummaryRepository();
-        final cubit = HomeCubit(repo);
+        final cubit = HomeCubit(repo, maxPolls: 3);
 
         // Replace the standard stub with one that returns non-null on 2nd call.
         final switchRepo = _SwitchingRepository(switchOnCall: 2);
-        final switchCubit = HomeCubit(switchRepo);
+        final switchCubit = HomeCubit(switchRepo, maxPolls: 3);
 
         fakeAsync((fake) {
           switchCubit.loadDashboard();

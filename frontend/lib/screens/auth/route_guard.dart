@@ -9,10 +9,12 @@ import '../home/app_shell.dart';
 /// Root widget that switches between [SplashLoadingScreen], [LoginScreen], and
 /// [AppShell] based on the current [AuthStatus].
 ///
-/// Uses [AnimatedSwitcher] with a 300 ms duration so transitions are smooth.
-/// Each child carries a stable [ValueKey] to prevent [AnimatedSwitcher] from
-/// re-animating when the same screen is rebuilt with identical state
-/// (Requirements 6.4, 6.6).
+/// Switches screens immediately, without an [AnimatedSwitcher]. A fading-out
+/// copy of a screen plus a fresh copy of the same screen (for example
+/// loading -> login -> loading -> login during a failed sign-in or a 401
+/// sign-out) produced duplicate-key errors, including the login form's
+/// GlobalKey. Each child keeps a stable [ValueKey] so the same screen is
+/// updated rather than rebuilt (Requirements 6.4, 6.6).
 class RouteGuard extends StatelessWidget {
   const RouteGuard({super.key, required this.sessionService});
 
@@ -23,19 +25,15 @@ class RouteGuard extends StatelessWidget {
     final authNotifier = AuthProvider.of(context);
     final status = authNotifier.state.status;
 
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 300),
-      child: switch (status) {
-        AuthStatus.loading =>
-          const SplashLoadingScreen(key: ValueKey('splash')),
-        AuthStatus.unauthenticated ||
-        AuthStatus.error =>
-          const LoginScreen(key: ValueKey('login')),
-        AuthStatus.authenticated => AppShell(
-            key: const ValueKey('shell'),
-            sessionService: sessionService,
-          ),
-      },
-    );
+    return switch (status) {
+      AuthStatus.loading => const SplashLoadingScreen(key: ValueKey('splash')),
+      AuthStatus.unauthenticated ||
+      AuthStatus.error =>
+        const LoginScreen(key: ValueKey('login')),
+      AuthStatus.authenticated => AppShell(
+          key: const ValueKey('shell'),
+          sessionService: sessionService,
+        ),
+    };
   }
 }

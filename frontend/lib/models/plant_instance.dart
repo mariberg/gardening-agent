@@ -72,7 +72,8 @@ class PlantInstance {
       final nickname = json['nickname'] as String;
       final emoji = json['emoji'] as String;
       final gardenLocation = json['garden_location'] as String;
-      final plantedAt = DateTime.parse(json['planted_date'] as String);
+      final plantedAt = DateTime.parse(
+          (json['planted_at'] ?? json['planted_date']) as String);
       final statusStr = json['status'] as String;
       final status = PlantStatusJson.fromJsonValue(statusStr);
       final statusLabel = json['status_label'] as String;
@@ -80,7 +81,8 @@ class PlantInstance {
       final nextWateringDate =
           nextWateringDateRaw != null ? DateTime.parse(nextWateringDateRaw) : null;
       final sunRequirement = json['sun_requirement'] as String;
-      final speciesCommonName = json['species_name'] as String;
+      final speciesCommonName =
+          (json['species_common_name'] ?? json['species_name']) as String;
       final speciesLatinName = json['species_latin_name'] as String;
       final aiInsightText = json['ai_insight_text'] as String?;
       final updatedAt = DateTime.parse(json['updated_at'] as String);
@@ -119,12 +121,12 @@ class PlantInstance {
         'nickname': nickname,
         'emoji': emoji,
         'garden_location': gardenLocation,
-        'planted_date': plantedAt.toIso8601String(),
+        'planted_at': plantedAt.toIso8601String(),
         'status': status.toJsonValue(),
         'status_label': statusLabel,
         'next_watering_date': nextWateringDate?.toIso8601String(),
         'sun_requirement': sunRequirement,
-        'species_name': speciesCommonName,
+        'species_common_name': speciesCommonName,
         'species_latin_name': speciesLatinName,
         'ai_insight_text': aiInsightText,
         'updated_at': updatedAt.toIso8601String(),

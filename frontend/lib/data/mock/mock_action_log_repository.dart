@@ -336,6 +336,11 @@ class MockActionLogRepository implements ActionLogRepository {
   }
 
   @override
+  Future<void> resetChat(String actionId) async {
+    // No-op stub — mock has no persisted chat thread
+  }
+
+  @override
   Future<List<ActionLogEntry>> getFilteredLogs({
     required String type,
     bool? resolved,
