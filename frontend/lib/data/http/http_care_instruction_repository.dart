@@ -45,4 +45,47 @@ class HttpCareInstructionRepository implements CareInstructionRepository {
       rethrow;
     }
   }
+
+  /// POST /api/v1/care-instructions
+  ///
+  /// The backend stores the instruction against the caller's garden, so it is
+  /// only visible to them.
+  @override
+  Future<CareInstruction> createInstruction({
+    required String speciesId,
+    required String title,
+    required String body,
+    required SourceType sourceType,
+    String? sourceUrl,
+  }) async {
+    try {
+      final resp = await _client.post(
+        '/api/v1/care-instructions',
+        body: {
+          'species_id': speciesId,
+          'scope': 'species',
+          'title': title,
+          'body': body,
+          'source_type': sourceType.name,
+          if (sourceUrl != null) 'source_url': sourceUrl,
+        },
+      );
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      return CareInstruction(
+        instructionId: data['instruction_id'] as String,
+        speciesId: speciesId,
+        title: title,
+        body: body,
+        sourceType: sourceType,
+        sourceUrl: sourceUrl,
+        aiVerified: data['ai_verified'] as bool? ?? false,
+        aiConfidence: (data['ai_confidence'] as num?)?.toDouble(),
+        submittedByLabel: 'Added by you',
+      );
+    } on ApiException {
+      rethrow;
+    } catch (e) {
+      throw ApiException(0, ApiError.synthetic('network_error', e.toString()));
+    }
+  }
 }

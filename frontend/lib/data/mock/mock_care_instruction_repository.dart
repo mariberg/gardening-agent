@@ -234,6 +234,28 @@ class MockCareInstructionRepository implements CareInstructionRepository {
     if (speciesId == null) {
       throw Exception('Unknown plant instance: $instanceId');
     }
-    return getInstructionsForSpecies(speciesId);
+    return getInstructionsForSpecies(speciesId,
+        sourceTypeFilter: sourceTypeFilter);
+  }
+
+  @override
+  Future<CareInstruction> createInstruction({
+    required String speciesId,
+    required String title,
+    required String body,
+    required SourceType sourceType,
+    String? sourceUrl,
+  }) async {
+    final created = CareInstruction(
+      instructionId: 'ci-${DateTime.now().microsecondsSinceEpoch}',
+      speciesId: speciesId,
+      title: title,
+      body: body,
+      sourceType: sourceType,
+      sourceUrl: sourceUrl,
+      submittedByLabel: 'Added by you',
+    );
+    _instructions.add(created);
+    return created;
   }
 }

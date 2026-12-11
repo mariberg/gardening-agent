@@ -16,10 +16,13 @@ import '../../../widgets/timeline_entry.dart';
 /// instructions for the given [plant]. Data is loaded from repositories
 /// via [RepositoryProvider].
 class OverviewTab extends StatefulWidget {
-  const OverviewTab({super.key, required this.plant});
+  const OverviewTab({super.key, required this.plant, this.onAddInstruction});
 
   /// The plant instance whose overview is displayed.
   final PlantInstance plant;
+
+  /// Called when "+ Add yours" is tapped.
+  final VoidCallback? onAddInstruction;
 
   @override
   State<OverviewTab> createState() => _OverviewTabState();
@@ -66,7 +69,8 @@ class _OverviewTabState extends State<OverviewTab> {
         final data = snapshot.data!;
 
         return ListView(
-          padding: const EdgeInsets.all(16),
+          // Bottom padding keeps the last items clear of the floating button.
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
           children: [
             // AI Insight Card
             if (widget.plant.aiInsightText != null) ...[
@@ -104,9 +108,7 @@ class _OverviewTabState extends State<OverviewTab> {
             _SectionHeader(
               title: 'Care instructions',
               actionLabel: '+ Add yours',
-              onActionTap: () {
-                // Will open Add Care Instruction sheet in a later task.
-              },
+              onActionTap: () => widget.onAddInstruction?.call(),
             ),
             const SizedBox(height: 12),
 

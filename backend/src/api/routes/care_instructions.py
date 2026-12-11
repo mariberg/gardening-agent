@@ -1,4 +1,9 @@
-"""Care instruction route handlers for GET /api/v1/plants/{instance_id}/care-instructions and POST /api/v1/care-instructions."""
+"""Care instruction route handlers for GET /api/v1/plants/{instance_id}/care-instructions and POST /api/v1/care-instructions.
+
+Instructions created through the API are private to the creating garden
+(stored with its ``garden_id``). Instructions without a ``garden_id`` (seeded
+data) are shared and visible to everyone.
+"""
 
 import uuid
 from datetime import datetime, timezone
@@ -47,7 +52,14 @@ def list_care_instructions(instance_id: str, garden_id: str, user_id: str) -> di
         )
 
     species_id = plant.get("species_id")
-    instructions = care_instructions_dal.list_care_instructions(species_id)
+    # Instructions a user adds are private to their garden: they carry the
+    # creator's garden_id. Seeded/shared instructions have none. Filter here, on
+    # the server, so another garden's instructions are never returned.
+    instructions = [
+        i
+        for i in care_instructions_dal.list_care_instructions(species_id)
+        if i.get("garden_id") in (None, garden_id)
+    ]
 
     # Optional source_type filter (Req 18.5)
     source_type_param = app.current_event.get_query_string_value("source_type")
@@ -94,8 +106,11 @@ def create_care_instruction(garden_id: str, user_id: str) -> tuple:
     instruction_id = str(uuid.uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
 
+    # garden_id always comes from the caller's token (via require_garden), never
+    # from the request body, so an instruction is private to its creator's garden.
     item = {
         "instruction_id": instruction_id,
+        "garden_id": garden_id,
         "species_id": species_id,
         "title": title,
         "content": content,

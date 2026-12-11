@@ -10,9 +10,12 @@ import '../../../widgets/care_instruction_card.dart';
 /// The Care tab displays all care instructions for the plant's species,
 /// filterable by source type via a row of [AppFilterChip] widgets.
 class CareTab extends StatefulWidget {
-  const CareTab({super.key, required this.plant});
+  const CareTab({super.key, required this.plant, this.onAddInstruction});
 
   final PlantInstance plant;
+
+  /// Called when "+ Add yours" is tapped.
+  final VoidCallback? onAddInstruction;
 
   @override
   State<CareTab> createState() => _CareTabState();
@@ -41,8 +44,9 @@ class _CareTabState extends State<CareTab> {
   void _loadInstructions() {
     final repo =
         RepositoryProvider.of<CareInstructionRepository>(context);
-    _instructionsFuture = repo.getInstructionsForSpecies(
-      widget.plant.speciesId,
+    // Per-plant endpoint: the HTTP repository has no per-species endpoint.
+    _instructionsFuture = repo.getInstructionsForPlant(
+      widget.plant.instanceId,
       sourceTypeFilter: _filterToSourceType[_selectedFilter],
     );
   }
@@ -93,7 +97,7 @@ class _CareTabState extends State<CareTab> {
               final instructions = snapshot.data ?? [];
 
               return ListView.builder(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
                 // +1 for the "+ Add yours" link at the bottom
                 itemCount: instructions.length + 1,
                 itemBuilder: (context, index) {
@@ -109,9 +113,7 @@ class _CareTabState extends State<CareTab> {
                   return Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: GestureDetector(
-                      onTap: () {
-                        // Will open Add Care Instruction sheet in a later task.
-                      },
+                      onTap: () => widget.onAddInstruction?.call(),
                       child: const Text(
                         '+ Add yours',
                         style: TextStyle(

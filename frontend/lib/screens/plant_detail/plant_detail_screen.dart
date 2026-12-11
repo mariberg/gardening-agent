@@ -7,6 +7,7 @@ import 'tabs/history_tab.dart';
 import 'tabs/overview_tab.dart';
 import 'tabs/care_tab.dart';
 import 'tabs/photos_tab.dart';
+import 'widgets/add_care_instruction_sheet.dart';
 import 'widgets/log_action_sheet.dart';
 import 'widgets/plant_header.dart';
 
@@ -56,6 +57,13 @@ class _PlantDetailScreenState extends State<PlantDetailScreen> {
       _refreshCount++;
       _plantFuture = repo.getPlantById(widget.plantInstanceId);
     });
+  }
+
+  /// Opens the Add Care Instruction sheet and reloads the tabs if one was saved.
+  Future<void> _addInstruction(PlantInstance plant) async {
+    final created = await AddCareInstructionSheet.show(context, plant: plant);
+    if (created == null || !mounted) return;
+    setState(() => _refreshCount++);
   }
 
   @override
@@ -108,12 +116,19 @@ class _PlantDetailScreenState extends State<PlantDetailScreen> {
               body: TabBarView(
                 children: [
                   OverviewTab(
-                      key: ValueKey('overview-$_refreshCount'), plant: plant),
+                    key: ValueKey('overview-$_refreshCount'),
+                    plant: plant,
+                    onAddInstruction: () => _addInstruction(plant),
+                  ),
                   HistoryTab(
                       key: ValueKey('history-$_refreshCount'), plant: plant),
                   PhotosTab(
                       key: ValueKey('photos-$_refreshCount'), plant: plant),
-                  CareTab(key: ValueKey('care-$_refreshCount'), plant: plant),
+                  CareTab(
+                    key: ValueKey('care-$_refreshCount'),
+                    plant: plant,
+                    onAddInstruction: () => _addInstruction(plant),
+                  ),
                 ],
               ),
             ),

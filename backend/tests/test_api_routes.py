@@ -496,6 +496,20 @@ class TestCareInstructions:
         assert body["instructions"][0]["body"] == "Prune in March."
         dal.care_instructions.list_care_instructions.assert_called_once_with("plant#rose")
 
+    def test_list_hides_other_gardens_instructions(self, api, dal):
+        dal.garden_data.get_plant.return_value = _plant()
+        dal.care_instructions.list_care_instructions.return_value = [
+            {"instruction_id": "shared", "source_type": "rhs"},
+            {"instruction_id": "mine", "source_type": "other", "garden_id": GARDEN},
+            {"instruction_id": "theirs", "source_type": "other", "garden_id": "garden-someone-else"},
+        ]
+
+        status, body = api("GET", "/api/v1/plants/p-1/care-instructions")
+
+        assert status == 200
+        assert [i["instruction_id"] for i in body["instructions"]] == ["shared", "mine"]
+        assert all("garden_id" not in i for i in body["instructions"])
+
     def test_list_filters_by_source_type(self, api, dal):
         dal.garden_data.get_plant.return_value = _plant()
         dal.care_instructions.list_care_instructions.return_value = [
@@ -542,6 +556,17 @@ class TestCareInstructions:
             "instruction_id": body["instruction_id"],
             "species_id": "plant#rose",
         }
+
+    def test_create_stores_garden_id_from_token_not_body(self, api, dal):
+        with patch("src.api.async_trigger.trigger_async"):
+            status, _ = api("POST", "/api/v1/care-instructions", body={
+                "species_id": "plant#rose", "title": "T", "body": "B",
+                "source_type": "other", "garden_id": "garden-someone-else",
+            })
+
+        assert status == 201
+        item = dal.care_instructions.put_care_instruction.call_args[0][0]
+        assert item["garden_id"] == GARDEN
 
     def test_create_still_201_when_trigger_fails(self, api, dal):
         with patch("src.api.async_trigger.trigger_async", side_effect=RuntimeError("boom")):

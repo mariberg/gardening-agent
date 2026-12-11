@@ -90,7 +90,8 @@ class _HistoryTabState extends State<HistoryTab> {
 
     return ListView.builder(
       controller: _scrollController,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      // Bottom padding keeps the last entries clear of the floating button.
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
       itemCount: _entries.length + (_hasMore ? 1 : 0),
       itemBuilder: (context, index) {
         if (index == _entries.length) {
