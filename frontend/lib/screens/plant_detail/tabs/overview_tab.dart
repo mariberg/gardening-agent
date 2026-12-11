@@ -16,13 +16,10 @@ import '../../../widgets/timeline_entry.dart';
 /// instructions for the given [plant]. Data is loaded from repositories
 /// via [RepositoryProvider].
 class OverviewTab extends StatefulWidget {
-  const OverviewTab({super.key, required this.plant, this.onLogAction});
+  const OverviewTab({super.key, required this.plant});
 
   /// The plant instance whose overview is displayed.
   final PlantInstance plant;
-
-  /// Called when the "+ Log action" link in the care history header is tapped.
-  final VoidCallback? onLogAction;
 
   @override
   State<OverviewTab> createState() => _OverviewTabState();
@@ -78,11 +75,7 @@ class _OverviewTabState extends State<OverviewTab> {
             ],
 
             // Care history section header
-            _SectionHeader(
-              title: 'Care history',
-              actionLabel: '+ Log action',
-              onActionTap: () => widget.onLogAction?.call(),
-            ),
+            const _SectionHeader(title: 'Care history'),
             const SizedBox(height: 12),
 
             // Recent timeline entries
@@ -158,13 +151,13 @@ class _OverviewData {
 class _SectionHeader extends StatelessWidget {
   const _SectionHeader({
     required this.title,
-    required this.actionLabel,
-    required this.onActionTap,
+    this.actionLabel,
+    this.onActionTap,
   });
 
   final String title;
-  final String actionLabel;
-  final VoidCallback onActionTap;
+  final String? actionLabel;
+  final VoidCallback? onActionTap;
 
   @override
   Widget build(BuildContext context) {
@@ -179,17 +172,18 @@ class _SectionHeader extends StatelessWidget {
             color: AppColors.deepGreenText,
           ),
         ),
-        GestureDetector(
-          onTap: onActionTap,
-          child: Text(
-            actionLabel,
-            style: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: AppColors.activeGreen,
+        if (actionLabel != null)
+          GestureDetector(
+            onTap: onActionTap,
+            child: Text(
+              actionLabel!,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: AppColors.activeGreen,
+              ),
             ),
           ),
-        ),
       ],
     );
   }

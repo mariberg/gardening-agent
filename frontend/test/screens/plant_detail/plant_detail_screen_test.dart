@@ -68,10 +68,11 @@ void main() {
       await tester.pumpWidget(buildScreen());
       await tester.pumpAndSettle();
 
-      // The FAB label and the OverviewTab section link both say "+ Log action".
+      // The FAB is the only "+ Log action" control on the screen.
       expect(find.byType(FloatingActionButton), findsOneWidget);
       expect(find.widgetWithText(FloatingActionButton, '+ Log action'),
           findsOneWidget);
+      expect(find.text('+ Log action'), findsOneWidget);
     });
 
     testWidgets('SliverAppBar is pinned', (tester) async {

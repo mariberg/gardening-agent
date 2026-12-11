@@ -88,7 +88,7 @@ class _PlantDetailScreenState extends State<PlantDetailScreen> {
                 return [
                   SliverAppBar(
                     pinned: true,
-                    expandedHeight: 180,
+                    expandedHeight: 240,
                     backgroundColor: AppColors.darkGreen,
                     leading: const BackButton(color: Colors.white),
                     flexibleSpace: FlexibleSpaceBar(
@@ -108,10 +108,7 @@ class _PlantDetailScreenState extends State<PlantDetailScreen> {
               body: TabBarView(
                 children: [
                   OverviewTab(
-                    key: ValueKey('overview-$_refreshCount'),
-                    plant: plant,
-                    onLogAction: () => _logAction(plant),
-                  ),
+                      key: ValueKey('overview-$_refreshCount'), plant: plant),
                   HistoryTab(
                       key: ValueKey('history-$_refreshCount'), plant: plant),
                   PhotosTab(

@@ -19,7 +19,9 @@ class PlantHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       color: AppColors.darkGreen,
-      padding: const EdgeInsets.fromLTRB(16, 48, 16, 12),
+      // The SliverAppBar's TabBar is drawn over the bottom of this header, so
+      // reserve its height below the chips to keep them from being covered.
+      padding: const EdgeInsets.fromLTRB(16, 48, 16, 12 + kTextTabBarHeight),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.end,
         crossAxisAlignment: CrossAxisAlignment.start,
