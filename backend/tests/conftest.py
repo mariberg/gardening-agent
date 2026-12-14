@@ -178,7 +178,8 @@ def dal():
             p.stop()
 
 
-def build_api_event(method, path, body=None, query=None, sub=ROUTE_TEST_SUB, raw_body=None):
+def build_api_event(method, path, body=None, query=None, sub=ROUTE_TEST_SUB, raw_body=None,
+                    extra_claims=None):
     """A minimal API Gateway REST proxy event with Cognito authorizer claims."""
     request_context = {
         "requestId": "req-route-test",
@@ -188,7 +189,7 @@ def build_api_event(method, path, body=None, query=None, sub=ROUTE_TEST_SUB, raw
         "resourcePath": path,
     }
     if sub is not None:
-        request_context["authorizer"] = {"claims": {"sub": sub}}
+        request_context["authorizer"] = {"claims": {"sub": sub, **(extra_claims or {})}}
     if raw_body is None and body is not None:
         raw_body = json.dumps(body)
     return {
@@ -212,9 +213,11 @@ def api():
     """Call the real Lambda entry point; returns (status_code, decoded_json_body)."""
     from src.api import router  # noqa: PLC0415
 
-    def call(method, path, body=None, query=None, sub=ROUTE_TEST_SUB, raw_body=None):
+    def call(method, path, body=None, query=None, sub=ROUTE_TEST_SUB, raw_body=None,
+             extra_claims=None):
         response = router.lambda_handler(
-            build_api_event(method, path, body=body, query=query, sub=sub, raw_body=raw_body),
+            build_api_event(method, path, body=body, query=query, sub=sub, raw_body=raw_body,
+                            extra_claims=extra_claims),
             None,
         )
         decoded = json.loads(response["body"]) if response.get("body") else None

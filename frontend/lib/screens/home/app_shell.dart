@@ -19,20 +19,48 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   int _currentIndex = 0;
 
+  /// One signal per tab. The tabs live in an [IndexedStack], so they are built
+  /// once and keep their state; without a signal they would show whatever they
+  /// loaded at start-up (for example no plants) after the data has changed on
+  /// another tab. Bumping a tab's signal makes it reload.
+  final _watering = ValueNotifier<int>(0);
+  final _plants = ValueNotifier<int>(0);
+  final _profile = ValueNotifier<int>(0);
+
+  @override
+  void dispose() {
+    _watering.dispose();
+    _plants.dispose();
+    _profile.dispose();
+    super.dispose();
+  }
+
+  void _onTabTapped(int index) {
+    setState(() => _currentIndex = index);
+    switch (index) {
+      case 1:
+        _watering.value++;
+      case 2:
+        _plants.value++;
+      case 3:
+        _profile.value++;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final screens = <Widget>[
       DashboardScreen(sessionService: widget.sessionService),
-      const WateringScreen(),
-      const PlantsScreen(),
-      const ProfileScreen(),
+      WateringScreen(reloadSignal: _watering),
+      PlantsScreen(reloadSignal: _plants),
+      ProfileScreen(reloadSignal: _profile),
     ];
 
     return Scaffold(
       body: IndexedStack(index: _currentIndex, children: screens),
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _currentIndex,
-        onTap: (i) => setState(() => _currentIndex = i),
+        onTap: _onTabTapped,
         type: BottomNavigationBarType.fixed,
         selectedItemColor: AppColors.activeGreen,
         unselectedItemColor: Colors.grey,

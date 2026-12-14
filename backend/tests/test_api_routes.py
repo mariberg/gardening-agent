@@ -593,6 +593,121 @@ class TestCareInstructions:
 
 
 # ===========================================================================
+# Species catalogue (used by the add-plant picker)
+# ===========================================================================
+
+
+class TestSpecies:
+
+    def test_lists_species_sorted_by_name(self, api, dal):
+        dal.species.list_species.return_value = [
+            {"plant_id": "plant#rose", "common_name": "Rose"},
+            {"plant_id": "plant#basil", "common_name": "basil"},
+            {"plant_id": "plant#mint", "common_name": "Mint"},
+        ]
+
+        status, body = api("GET", "/api/v1/species")
+
+        assert status == 200
+        assert body == {"species": [
+            {"species_id": "plant#basil", "common_name": "basil"},
+            {"species_id": "plant#mint", "common_name": "Mint"},
+            {"species_id": "plant#rose", "common_name": "Rose"},
+        ]}
+
+    def test_skips_incomplete_items(self, api, dal):
+        dal.species.list_species.return_value = [
+            {"plant_id": "plant#rose"},
+            {"common_name": "No id"},
+            {"plant_id": "plant#mint", "common_name": "Mint"},
+        ]
+
+        _, body = api("GET", "/api/v1/species")
+
+        assert [s["species_id"] for s in body["species"]] == ["plant#mint"]
+
+
+# ===========================================================================
+# Provisioning a new user: POST /users/me
+# ===========================================================================
+
+
+class TestProvisionMe:
+
+    def test_existing_profile_is_returned_unchanged(self, api, dal):
+        # The default fixture profile already exists.
+        dal.garden_data.get_garden_metadata.return_value = {"latitude": 51.5, "longitude": -0.1}
+
+        status, body = api("POST", "/api/v1/users/me")
+
+        assert status == 200
+        assert body["user_id"] == SUB
+        dal.garden_data.create_garden_record.assert_not_called()
+        dal.user_profiles.create_profile.assert_not_called()
+
+    def test_creates_garden_then_profile_for_new_user(self, api, dal):
+        dal.user_profiles.get_profile.return_value = None
+        dal.user_profiles.create_profile.return_value = True
+
+        status, body = api("POST", "/api/v1/users/me",
+                           extra_claims={"email": "new@example.com", "name": "Nina"})
+
+        assert status == 201
+        assert body["user_id"] == SUB
+        assert body["name"] == "Nina" and body["email"] == "new@example.com"
+        garden_id = f"garden-{SUB}"
+        gid, garden_item = dal.garden_data.create_garden_record.call_args[0]
+        assert gid == garden_id
+        assert garden_item["owner_user_id"] == SUB
+        profile = dal.user_profiles.create_profile.call_args[0][0]
+        assert profile["user_id"] == SUB
+        assert profile["garden_id"] == garden_id
+        assert profile["display_name"] == "Nina"
+
+    def test_name_falls_back_to_email_local_part(self, api, dal):
+        dal.user_profiles.get_profile.return_value = None
+        dal.user_profiles.create_profile.return_value = True
+
+        _, body = api("POST", "/api/v1/users/me", extra_claims={"email": "sam.green@example.com"})
+
+        assert body["name"] == "sam.green"
+
+    def test_identity_comes_from_token_not_body(self, api, dal):
+        dal.user_profiles.get_profile.return_value = None
+        dal.user_profiles.create_profile.return_value = True
+
+        api("POST", "/api/v1/users/me", body={
+            "user_id": "someone-else", "garden_id": "garden-someone-else", "name": "Mallory",
+        })
+
+        profile = dal.user_profiles.create_profile.call_args[0][0]
+        assert profile["user_id"] == SUB
+        assert profile["garden_id"] == f"garden-{SUB}"
+        assert profile["display_name"] != "Mallory"
+        dal.user_profiles.get_profile.assert_any_call(SUB)
+
+    def test_lost_race_returns_the_stored_profile(self, api, dal):
+        stored = {"user_id": SUB, "garden_id": "garden-x",
+                  "display_name": "Winner", "created_at": "2024-01-01T00:00:00Z"}
+        dal.user_profiles.get_profile.side_effect = [None, stored]
+        dal.user_profiles.create_profile.return_value = False
+
+        status, body = api("POST", "/api/v1/users/me")
+
+        assert status == 200
+        assert body["name"] == "Winner"
+
+    @pytest.mark.parametrize("sub", [None, "", "   "])
+    def test_requires_a_sub_claim(self, api, dal, sub):
+        status, body = api("POST", "/api/v1/users/me", sub=sub)
+
+        assert status == 401
+        assert body["error"] == "invalid_sub"
+        dal.garden_data.create_garden_record.assert_not_called()
+        dal.user_profiles.create_profile.assert_not_called()
+
+
+# ===========================================================================
 # Every ported route requires an authenticated profile — Req 4.4, 4.5
 # ===========================================================================
 

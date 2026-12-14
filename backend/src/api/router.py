@@ -82,9 +82,10 @@ def _register_routes():
         users,
         care_instructions,
         agent,
+        species,
     )
     prefix = "/api/v1"
-    for module in (plants, action_logs, watering, dashboard, users, care_instructions, agent):
+    for module in (plants, action_logs, watering, dashboard, users, care_instructions, agent, species):
         app.include_router(module.router, prefix=prefix)
 _register_routes()
 # ---------------------------------------------------------------------------

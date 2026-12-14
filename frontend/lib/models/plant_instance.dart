@@ -21,8 +21,11 @@ extension PlantStatusJson on PlantStatus {
   static PlantStatus fromJsonValue(String value) {
     final status = _fromJsonMap[value];
     if (status == null) {
-      throw ApiException.synthetic(0, 'parse_error',
-          'Unexpected value for field status: $value');
+      throw ApiException.synthetic(
+        0,
+        'parse_error',
+        'Unexpected value for field status: $value',
+      );
     }
     return status;
   }
@@ -70,16 +73,20 @@ class PlantInstance {
       final instanceId = json['instance_id'] as String;
       final speciesId = json['species_id'] as String;
       final nickname = json['nickname'] as String;
-      final emoji = json['emoji'] as String;
-      final gardenLocation = json['garden_location'] as String;
+      // emoji and garden_location are optional when a plant is created, so the
+      // API can return null for them.
+      final emoji = json['emoji'] as String? ?? '🌱';
+      final gardenLocation = json['garden_location'] as String? ?? '';
       final plantedAt = DateTime.parse(
-          (json['planted_at'] ?? json['planted_date']) as String);
+        (json['planted_at'] ?? json['planted_date']) as String,
+      );
       final statusStr = json['status'] as String;
       final status = PlantStatusJson.fromJsonValue(statusStr);
       final statusLabel = json['status_label'] as String;
       final nextWateringDateRaw = json['next_watering_date'] as String?;
-      final nextWateringDate =
-          nextWateringDateRaw != null ? DateTime.parse(nextWateringDateRaw) : null;
+      final nextWateringDate = nextWateringDateRaw != null
+          ? DateTime.parse(nextWateringDateRaw)
+          : null;
       final sunRequirement = json['sun_requirement'] as String;
       final speciesCommonName =
           (json['species_common_name'] ?? json['species_name']) as String;
@@ -107,30 +114,36 @@ class PlantInstance {
       rethrow;
     } on TypeError catch (e) {
       throw ApiException.synthetic(
-          0, 'parse_error', 'Unexpected type while parsing PlantInstance: $e');
+        0,
+        'parse_error',
+        'Unexpected type while parsing PlantInstance: $e',
+      );
     } on FormatException catch (e) {
       throw ApiException.synthetic(
-          0, 'parse_error', 'Unexpected format while parsing PlantInstance: $e');
+        0,
+        'parse_error',
+        'Unexpected format while parsing PlantInstance: $e',
+      );
     }
   }
 
   /// Serialises this [PlantInstance] to a JSON map with snake_case keys.
   Map<String, dynamic> toJson() => {
-        'instance_id': instanceId,
-        'species_id': speciesId,
-        'nickname': nickname,
-        'emoji': emoji,
-        'garden_location': gardenLocation,
-        'planted_at': plantedAt.toIso8601String(),
-        'status': status.toJsonValue(),
-        'status_label': statusLabel,
-        'next_watering_date': nextWateringDate?.toIso8601String(),
-        'sun_requirement': sunRequirement,
-        'species_common_name': speciesCommonName,
-        'species_latin_name': speciesLatinName,
-        'ai_insight_text': aiInsightText,
-        'updated_at': updatedAt.toIso8601String(),
-      };
+    'instance_id': instanceId,
+    'species_id': speciesId,
+    'nickname': nickname,
+    'emoji': emoji,
+    'garden_location': gardenLocation,
+    'planted_at': plantedAt.toIso8601String(),
+    'status': status.toJsonValue(),
+    'status_label': statusLabel,
+    'next_watering_date': nextWateringDate?.toIso8601String(),
+    'sun_requirement': sunRequirement,
+    'species_common_name': speciesCommonName,
+    'species_latin_name': speciesLatinName,
+    'ai_insight_text': aiInsightText,
+    'updated_at': updatedAt.toIso8601String(),
+  };
 
   @override
   bool operator ==(Object other) {
@@ -154,19 +167,19 @@ class PlantInstance {
 
   @override
   int get hashCode => Object.hash(
-        instanceId,
-        speciesId,
-        nickname,
-        emoji,
-        gardenLocation,
-        plantedAt,
-        status,
-        statusLabel,
-        nextWateringDate,
-        sunRequirement,
-        speciesCommonName,
-        speciesLatinName,
-        aiInsightText,
-        updatedAt,
-      );
+    instanceId,
+    speciesId,
+    nickname,
+    emoji,
+    gardenLocation,
+    plantedAt,
+    status,
+    statusLabel,
+    nextWateringDate,
+    sunRequirement,
+    speciesCommonName,
+    speciesLatinName,
+    aiInsightText,
+    updatedAt,
+  );
 }

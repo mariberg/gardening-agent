@@ -34,14 +34,19 @@ List<PlantInstance> filterPlants(
   // Apply search filter
   if (searchText.isNotEmpty) {
     final query = searchText.toLowerCase();
-    result = result.where((p) =>
-      p.nickname.toLowerCase().contains(query) ||
-      p.speciesCommonName.toLowerCase().contains(query)
-    ).toList();
+    result = result
+        .where(
+          (p) =>
+              p.nickname.toLowerCase().contains(query) ||
+              p.speciesCommonName.toLowerCase().contains(query),
+        )
+        .toList();
   }
 
   // Sort alphabetically by nickname
-  result.sort((a, b) => a.nickname.toLowerCase().compareTo(b.nickname.toLowerCase()));
+  result.sort(
+    (a, b) => a.nickname.toLowerCase().compareTo(b.nickname.toLowerCase()),
+  );
 
   return result;
 }
@@ -49,7 +54,10 @@ List<PlantInstance> filterPlants(
 /// The main Plants screen that displays all plants in a grid,
 /// supports filtering by status and searching by name.
 class PlantsScreen extends StatefulWidget {
-  const PlantsScreen({super.key});
+  const PlantsScreen({super.key, this.reloadSignal});
+
+  /// When this notifies (the tab was selected), the plants are fetched again.
+  final Listenable? reloadSignal;
 
   @override
   State<PlantsScreen> createState() => _PlantsScreenState();
@@ -65,6 +73,25 @@ class _PlantsScreenState extends State<PlantsScreen> {
   final TextEditingController _searchController = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    widget.reloadSignal?.addListener(_onReloadSignal);
+  }
+
+  @override
+  void didUpdateWidget(PlantsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.reloadSignal != widget.reloadSignal) {
+      oldWidget.reloadSignal?.removeListener(_onReloadSignal);
+      widget.reloadSignal?.addListener(_onReloadSignal);
+    }
+  }
+
+  void _onReloadSignal() {
+    if (_hasLoadedData) _loadData(silent: true);
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (!_hasLoadedData) {
@@ -73,19 +100,27 @@ class _PlantsScreenState extends State<PlantsScreen> {
     }
   }
 
-  Future<void> _loadData() async {
-    setState(() {
-      _isLoading = true;
-      _hasError = false;
-    });
+  /// Fetches the plants. A [silent] reload (tab re-selected) keeps the current
+  /// list on screen instead of showing a spinner, and keeps it if the fetch
+  /// fails.
+  Future<void> _loadData({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _hasError = false;
+      });
+    }
     try {
       final plantRepo = RepositoryProvider.of<PlantRepository>(context);
       final plants = await plantRepo.getAllPlants();
+      if (!mounted) return;
       setState(() {
         _allPlants = plants;
         _isLoading = false;
+        _hasError = false;
       });
     } catch (_) {
+      if (!mounted || silent) return;
       setState(() {
         _isLoading = false;
         _hasError = true;
@@ -155,6 +190,7 @@ class _PlantsScreenState extends State<PlantsScreen> {
 
   @override
   void dispose() {
+    widget.reloadSignal?.removeListener(_onReloadSignal);
     _searchController.dispose();
     super.dispose();
   }
@@ -182,7 +218,10 @@ class _PlantsScreenState extends State<PlantsScreen> {
               )
             else if (_hasError)
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 24),
+                padding: const EdgeInsets.symmetric(
+                  vertical: 48,
+                  horizontal: 24,
+                ),
                 child: Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,

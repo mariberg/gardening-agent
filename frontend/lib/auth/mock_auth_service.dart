@@ -1,6 +1,7 @@
 import 'auth_notifier.dart';
 import 'auth_service.dart';
 import 'auth_state.dart';
+import 'sign_up_service.dart';
 import 'mock_token_store.dart';
 
 /// In-memory [AuthService] implementation for use in unit and widget tests.
@@ -8,7 +9,7 @@ import 'mock_token_store.dart';
 /// [signInErrorCode]: when `null`, sign-in succeeds and dummy tokens are stored.
 /// When set to a Cognito error code string, sign-in fails with the mapped
 /// error message (Requirements 2.4–2.7).
-class MockAuthService implements AuthService {
+class MockAuthService implements AuthService, SignUpService {
   final AuthNotifier _notifier;
   final MockTokenStore _tokenStore;
   final String? signInErrorCode;
@@ -17,8 +18,8 @@ class MockAuthService implements AuthService {
     required AuthNotifier notifier,
     required MockTokenStore tokenStore,
     this.signInErrorCode,
-  })  : _notifier = notifier,
-        _tokenStore = tokenStore;
+  }) : _notifier = notifier,
+       _tokenStore = tokenStore;
 
   @override
   Future<void> signIn(String email, String password) async {
@@ -41,13 +42,12 @@ class MockAuthService implements AuthService {
   }
 
   String _mapErrorCode(String code) => switch (code) {
-        'NotAuthorizedException' ||
-        'UserNotFoundException' =>
-          'Incorrect email or password',
-        'UserNotConfirmedException' =>
-          'Account not confirmed. Please contact support.',
-        _ => 'Sign-in failed. Please try again.',
-      };
+    'NotAuthorizedException' ||
+    'UserNotFoundException' => 'Incorrect email or password',
+    'UserNotConfirmedException' =>
+      'Account not confirmed. Please contact support.',
+    _ => 'Sign-in failed. Please try again.',
+  };
 
   @override
   Future<void> restoreSession() async {
@@ -79,5 +79,52 @@ class MockAuthService implements AuthService {
   Future<void> signOut() async {
     await _tokenStore.deleteTokens();
     _notifier.setState(const AuthState.unauthenticated());
+  }
+
+  // --- SignUpService (in-memory, for tests) -------------------------------
+
+  /// The code [confirmSignUp] accepts.
+  static const validCode = '123456';
+
+  /// Emails already registered; [signUp] rejects these.
+  final Set<String> existingEmails = {};
+
+  /// Emails that were signed up and confirmed.
+  final Set<String> confirmedEmails = {};
+
+  int resendCount = 0;
+
+  @override
+  Future<void> signUp({
+    required String name,
+    required String email,
+    required String password,
+  }) async {
+    if (existingEmails.contains(email)) {
+      throw const SignUpException(
+        'An account with this email already exists.',
+        code: 'UsernameExistsException',
+      );
+    }
+    existingEmails.add(email);
+  }
+
+  @override
+  Future<void> confirmSignUp({
+    required String email,
+    required String code,
+  }) async {
+    if (code.trim() != validCode) {
+      throw const SignUpException(
+        'That code is not right. Please try again.',
+        code: 'CodeMismatchException',
+      );
+    }
+    confirmedEmails.add(email);
+  }
+
+  @override
+  Future<void> resendConfirmationCode(String email) async {
+    resendCount++;
   }
 }

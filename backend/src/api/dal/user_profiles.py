@@ -5,6 +5,8 @@ import logging
 from typing import Optional
 
 import boto3
+from botocore.exceptions import ClientError
+
 logger = logging.getLogger(__name__)
 
 _table = None
@@ -53,3 +55,21 @@ def update_profile(user_id: str, fields: dict) -> None:
         ExpressionAttributeNames=expr_names,
         ExpressionAttributeValues=expr_vals,
     )
+
+
+def create_profile(item: dict) -> bool:
+    """Create a UserProfile only if none exists for its ``user_id``.
+
+    Returns True if it was created, False if a profile already existed (for
+    example another request created it first). Never overwrites.
+    """
+    try:
+        _get_table().put_item(
+            Item=item,
+            ConditionExpression="attribute_not_exists(user_id)",
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True

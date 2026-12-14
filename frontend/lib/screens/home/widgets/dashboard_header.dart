@@ -11,7 +11,11 @@ class DashboardHeader extends StatelessWidget {
     super.key,
     required this.summary,
     this.userName = 'Gardener',
+    this.refreshing = false,
   });
+
+  /// True while a newer AI summary is being generated.
+  final bool refreshing;
 
   /// Dashboard data used for the AI card content.
   final DashboardSummary summary;
@@ -58,6 +62,7 @@ class DashboardHeader extends StatelessWidget {
           AiSummaryCard(
             summaryText: summary.aiSummaryText,
             weatherChips: summary.weatherChips,
+            refreshing: refreshing,
           ),
         ],
       ),

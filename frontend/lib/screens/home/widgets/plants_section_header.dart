@@ -5,10 +5,13 @@ import '../../../theme/app_colors.dart';
 /// Section header displaying "Plants ({count})" on the left
 /// and a "+ Add" link on the right.
 class PlantsSectionHeader extends StatelessWidget {
-  const PlantsSectionHeader({super.key, required this.count});
+  const PlantsSectionHeader({super.key, required this.count, this.onAdd});
 
   /// Total number of plants to display in the header.
   final int count;
+
+  /// Called when "+ Add" is tapped.
+  final VoidCallback? onAdd;
 
   @override
   Widget build(BuildContext context) {
@@ -26,7 +29,8 @@ class PlantsSectionHeader extends StatelessWidget {
             ),
           ),
           GestureDetector(
-            onTap: () {},
+            key: const Key('add_plant_button'),
+            onTap: onAdd,
             child: const Text(
               '+ Add',
               style: TextStyle(

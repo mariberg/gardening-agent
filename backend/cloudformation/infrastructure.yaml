@@ -913,6 +913,54 @@ Resources:
             method.response.header.Access-Control-Allow-Methods: true
             method.response.header.Access-Control-Allow-Origin: true
 
+  # /api/v1/species resource
+  SpeciesResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref GardeningAgentApi
+      ParentId: !Ref ApiV1Resource
+      PathPart: species
+
+  SpeciesGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref GardeningAgentApi
+      ResourceId: !Ref SpeciesResource
+      HttpMethod: GET
+      AuthorizationType: COGNITO_USER_POOLS
+      AuthorizerId: !Ref CognitoApiAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GardeningApiHandlerFunction.Arn}/invocations'
+
+  SpeciesOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref GardeningAgentApi
+      ResourceId: !Ref SpeciesResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+            ResponseTemplates:
+              application/json: ''
+        PassthroughBehavior: WHEN_NO_MATCH
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
   # /api/v1/users resource (container)
   UsersResource:
     Type: AWS::ApiGateway::Resource
@@ -935,6 +983,19 @@ Resources:
       RestApiId: !Ref GardeningAgentApi
       ResourceId: !Ref UsersMeResource
       HttpMethod: GET
+      AuthorizationType: COGNITO_USER_POOLS
+      AuthorizerId: !Ref CognitoApiAuthorizer
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${GardeningApiHandlerFunction.Arn}/invocations'
+
+  UsersMePostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref GardeningAgentApi
+      ResourceId: !Ref UsersMeResource
+      HttpMethod: POST
       AuthorizationType: COGNITO_USER_POOLS
       AuthorizerId: !Ref CognitoApiAuthorizer
       Integration:
@@ -970,7 +1031,7 @@ Resources:
           - StatusCode: 200
             ResponseParameters:
               method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
-              method.response.header.Access-Control-Allow-Methods: "'GET,PATCH,OPTIONS'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,POST,PATCH,OPTIONS'"
               method.response.header.Access-Control-Allow-Origin: "'*'"
             ResponseTemplates:
               application/json: ''
@@ -1165,8 +1226,11 @@ Resources:
       - WateringBulkLogOptionsMethod
       - DashboardSummaryGetMethod
       - DashboardSummaryOptionsMethod
+      - SpeciesGetMethod
+      - SpeciesOptionsMethod
       - UsersMeGetMethod
       - UsersMePatchMethod
+      - UsersMePostMethod
       - UsersMeOptionsMethod
       - UsersMeStatsGetMethod
       - UsersMeStatsOptionsMethod

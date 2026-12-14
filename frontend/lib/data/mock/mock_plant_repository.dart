@@ -1,4 +1,5 @@
 import '../../models/plant_instance.dart';
+import '../../models/species.dart';
 import '../../repositories/plant_repository.dart';
 
 class MockPlantRepository implements PlantRepository {
@@ -73,5 +74,45 @@ class MockPlantRepository implements PlantRepository {
   @override
   Future<List<PlantInstance>> getAllPlants() async {
     return List.unmodifiable(_plants);
+  }
+
+  static const _species = [
+    Species(speciesId: 'plant#basil', commonName: 'Basil'),
+    Species(speciesId: 'plant#mint', commonName: 'Mint'),
+    Species(speciesId: 'plant#rose', commonName: 'Rose'),
+  ];
+
+  @override
+  Future<List<Species>> getSpecies() async => _species;
+
+  @override
+  Future<PlantInstance> createPlant({
+    required String speciesId,
+    required String nickname,
+    String? emoji,
+    String? gardenLocation,
+    DateTime? plantedAt,
+  }) async {
+    final species = _species.firstWhere(
+      (s) => s.speciesId == speciesId,
+      orElse: () => Species(speciesId: speciesId, commonName: speciesId),
+    );
+    final now = DateTime.now();
+    final plant = PlantInstance(
+      instanceId: 'plant-${now.microsecondsSinceEpoch}',
+      speciesId: speciesId,
+      nickname: nickname,
+      emoji: emoji ?? '🌱',
+      gardenLocation: gardenLocation ?? '',
+      plantedAt: plantedAt ?? now,
+      status: PlantStatus.thriving,
+      statusLabel: 'Thriving',
+      sunRequirement: 'Full sun',
+      speciesCommonName: species.commonName,
+      speciesLatinName: '',
+      updatedAt: now,
+    );
+    _plants.add(plant);
+    return plant;
   }
 }

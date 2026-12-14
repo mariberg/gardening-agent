@@ -10,6 +10,7 @@ Rule for bad input: reject with ApiError and a clear message. Never write a
 partial or "corrected" item.
 """
 
+from datetime import datetime, timezone
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -72,6 +73,27 @@ class TestCreatePlant:
         assert item["emoji"] == "🌹"
         assert item["garden_location"] == "South bed"
         assert item["planted_at"] == "2026-04-01"
+
+    @pytest.mark.parametrize("planted_at, expected", [
+        # Planted today: first watering is one cycle away.
+        ("2026-06-01T09:00:00+00:00", "2026-06-04"),
+        # Planted long ago: the computed date is in the past, so it is due today.
+        ("2026-04-01", "2026-06-01"),
+    ])
+    def test_next_watering_date_from_species_frequency(self, dal, planted_at, expected):
+        species = {"common_name": "Rose", "watering_frequency_days": Decimal("3")}
+        with patch.object(species_dal, "get_species", return_value=species), \
+             patch.object(garden_service, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = datetime(2026, 6, 1, 9, tzinfo=timezone.utc)
+            garden_service.create_plant(GARDEN, "plant#rose", "Rose", planted_at=planted_at)
+        assert dal["put_plant"].call_args.args[2]["next_watering_date"] == expected
+
+    @pytest.mark.parametrize("frequency", [None, 0, "often"])
+    def test_no_next_watering_date_without_usable_frequency(self, dal, frequency):
+        species = {"common_name": "Rose", "watering_frequency_days": frequency}
+        with patch.object(species_dal, "get_species", return_value=species):
+            garden_service.create_plant(GARDEN, "plant#rose", "Rose")
+        assert "next_watering_date" not in dal["put_plant"].call_args.args[2]
 
     @pytest.mark.parametrize("species_id, nickname, missing", [
         (None, "Rose", "species_id"),

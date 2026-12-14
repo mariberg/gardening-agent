@@ -1,10 +1,18 @@
 import 'package:flutter/material.dart';
 import '../../auth/auth_provider.dart';
 import '../../auth/auth_state.dart';
+import '../../auth/pending_location_store.dart';
 import '../../auth/validators.dart';
+import '../../services/geocoding_service.dart';
+import 'sign_up_screen.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  const LoginScreen({super.key, this.geocoding, this.pendingLocationStore});
+
+  /// Passed on to [SignUpScreen]. The app uses the defaults; tests supply
+  /// fakes.
+  final GeocodingService? geocoding;
+  final PendingLocationStore? pendingLocationStore;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -53,10 +61,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   const Text(
                     'Garden App',
                     textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
-                    ),
+                    style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 8),
                   const Text(
@@ -142,6 +147,24 @@ class _LoginScreenState extends State<LoginScreen> {
                           )
                         : const Text('Sign In'),
                   ),
+
+                  // ── Create account (shown when sign-up is supported) ──────
+                  if (AuthProvider.signUpServiceOf(context) != null)
+                    TextButton(
+                      key: const Key('create_account_button'),
+                      onPressed: isLoading
+                          ? null
+                          : () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => SignUpScreen(
+                                  geocoding: widget.geocoding,
+                                  pendingLocationStore:
+                                      widget.pendingLocationStore,
+                                ),
+                              ),
+                            ),
+                      child: const Text('Create account'),
+                    ),
                 ],
               ),
             ),

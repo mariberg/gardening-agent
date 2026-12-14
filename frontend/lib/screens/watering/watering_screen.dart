@@ -13,7 +13,11 @@ import 'widgets/watering_plant_item.dart';
 /// The main Watering screen that displays plants due for watering today,
 /// supports multi-selection, and allows batch-marking plants as watered.
 class WateringScreen extends StatefulWidget {
-  const WateringScreen({super.key});
+  const WateringScreen({super.key, this.reloadSignal});
+
+  /// When this notifies (the tab was selected), the due plants are fetched
+  /// again.
+  final Listenable? reloadSignal;
 
   @override
   State<WateringScreen> createState() => _WateringScreenState();
@@ -27,6 +31,32 @@ class _WateringScreenState extends State<WateringScreen> {
   bool _isLoading = true;
 
   bool _hasLoadedData = false;
+  bool _loadFailed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.reloadSignal?.addListener(_onReloadSignal);
+  }
+
+  @override
+  void didUpdateWidget(WateringScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.reloadSignal != widget.reloadSignal) {
+      oldWidget.reloadSignal?.removeListener(_onReloadSignal);
+      widget.reloadSignal?.addListener(_onReloadSignal);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.reloadSignal?.removeListener(_onReloadSignal);
+    super.dispose();
+  }
+
+  void _onReloadSignal() {
+    if (_hasLoadedData) _loadData(silent: true);
+  }
 
   @override
   void didChangeDependencies() {
@@ -37,28 +67,49 @@ class _WateringScreenState extends State<WateringScreen> {
     }
   }
 
-  Future<void> _loadData() async {
+  /// A [silent] reload (tab re-selected) keeps what is on screen instead of
+  /// showing a spinner, and keeps it if the fetch fails.
+  Future<void> _loadData({bool silent = false}) async {
     final plantRepo = RepositoryProvider.of<PlantRepository>(context);
     final logRepo = RepositoryProvider.of<ActionLogRepository>(context);
 
-    final allPlants = await plantRepo.getAllPlants();
-    final now = DateTime.now();
-    final todayEnd = DateTime(now.year, now.month, now.day + 1);
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _loadFailed = false;
+      });
+    }
+    try {
+      final allPlants = await plantRepo.getAllPlants();
+      final now = DateTime.now();
+      final todayEnd = DateTime(now.year, now.month, now.day + 1);
 
-    final duePlants = allPlants.where((plant) {
-      return plant.nextWateringDate != null &&
-          plant.nextWateringDate!.isBefore(todayEnd);
-    }).toList();
+      final duePlants = allPlants.where((plant) {
+        return plant.nextWateringDate != null &&
+            plant.nextWateringDate!.isBefore(todayEnd);
+      }).toList();
 
-    final todaysLogs = await logRepo.getTodaysWateringLogs();
-    final loggedInstanceIds =
-        todaysLogs.map((log) => log.instanceId).toSet();
+      final todaysLogs = await logRepo.getTodaysWateringLogs();
+      final loggedInstanceIds = todaysLogs.map((log) => log.instanceId).toSet();
 
-    setState(() {
-      _plants = duePlants;
-      _todaysLogs = loggedInstanceIds;
-      _isLoading = false;
-    });
+      if (!mounted) return;
+      setState(() {
+        _plants = duePlants;
+        _todaysLogs = loggedInstanceIds;
+        // Drop selections for plants that are no longer in the list.
+        _selectedIds = _selectedIds
+            .where((id) => duePlants.any((p) => p.instanceId == id))
+            .toSet();
+        _isLoading = false;
+        _loadFailed = false;
+      });
+    } catch (_) {
+      if (!mounted || silent) return;
+      setState(() {
+        _isLoading = false;
+        _loadFailed = true;
+      });
+    }
   }
 
   /// Returns true if the plant has already been watered today,
@@ -85,12 +136,22 @@ class _WateringScreenState extends State<WateringScreen> {
 
     pending.sort((a, b) {
       final aDays = today
-          .difference(DateTime(a.nextWateringDate!.year,
-              a.nextWateringDate!.month, a.nextWateringDate!.day))
+          .difference(
+            DateTime(
+              a.nextWateringDate!.year,
+              a.nextWateringDate!.month,
+              a.nextWateringDate!.day,
+            ),
+          )
           .inDays;
       final bDays = today
-          .difference(DateTime(b.nextWateringDate!.year,
-              b.nextWateringDate!.month, b.nextWateringDate!.day))
+          .difference(
+            DateTime(
+              b.nextWateringDate!.year,
+              b.nextWateringDate!.month,
+              b.nextWateringDate!.day,
+            ),
+          )
           .inDays;
       return bDays.compareTo(aDays); // descending — most overdue first
     });
@@ -160,7 +221,9 @@ class _WateringScreenState extends State<WateringScreen> {
       );
     } catch (_) {
       messenger.showSnackBar(
-        const SnackBar(content: Text("Couldn't log watering. Please try again.")),
+        const SnackBar(
+          content: Text("Couldn't log watering. Please try again."),
+        ),
       );
       return;
     }
@@ -174,8 +237,24 @@ class _WateringScreenState extends State<WateringScreen> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    if (_loadFailed) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Something went wrong. Please try again.',
+                style: TextStyle(fontSize: 16, color: Colors.black54),
+              ),
+              const SizedBox(height: 12),
+              ElevatedButton(onPressed: _loadData, child: const Text('Retry')),
+            ],
+          ),
+        ),
       );
     }
 
@@ -191,8 +270,7 @@ class _WateringScreenState extends State<WateringScreen> {
     }
 
     final sortedPlants = _sortedPlants;
-    final doneCount =
-        _plants.where((p) => _isDone(p.instanceId)).length;
+    final doneCount = _plants.where((p) => _isDone(p.instanceId)).length;
 
     return Scaffold(
       body: Column(
@@ -206,10 +284,7 @@ class _WateringScreenState extends State<WateringScreen> {
               selectedCount: _selectedIds.length,
               onMarkWatered: _showConfirmationSheet,
             ),
-          SectionHeader(
-            doneCount: doneCount,
-            totalCount: _plants.length,
-          ),
+          SectionHeader(doneCount: doneCount, totalCount: _plants.length),
           Expanded(
             child: ListView.builder(
               itemCount: sortedPlants.length,

@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'auth_notifier.dart';
 import 'auth_service.dart';
+import 'sign_up_service.dart';
 
 /// Distributes [AuthNotifier] and [AuthService] through the widget tree.
 ///
@@ -23,16 +24,15 @@ class AuthProvider extends InheritedNotifier<AuthNotifier> {
     required AuthNotifier notifier,
     required AuthService authService,
     required super.child,
-  })  : _authService = authService,
-        super(notifier: notifier);
+  }) : _authService = authService,
+       super(notifier: notifier);
 
   /// Returns the [AuthNotifier] from the nearest [AuthProvider] ancestor.
   ///
   /// Registers a dependency so the calling widget rebuilds whenever the
   /// notifier changes state.
   static AuthNotifier of(BuildContext context) {
-    final provider =
-        context.dependOnInheritedWidgetOfExactType<AuthProvider>();
+    final provider = context.dependOnInheritedWidgetOfExactType<AuthProvider>();
     assert(provider != null, 'No AuthProvider found in context');
     return provider!.notifier!;
   }
@@ -42,9 +42,16 @@ class AuthProvider extends InheritedNotifier<AuthNotifier> {
   /// Does not register a rebuild dependency — [AuthService] is stateless and
   /// does not change over the lifetime of the app.
   static AuthService serviceOf(BuildContext context) {
-    final provider =
-        context.dependOnInheritedWidgetOfExactType<AuthProvider>();
+    final provider = context.dependOnInheritedWidgetOfExactType<AuthProvider>();
     assert(provider != null, 'No AuthProvider found in context');
     return provider!._authService;
+  }
+
+  /// Returns the [SignUpService] if the configured [AuthService] supports
+  /// self-service sign-up, otherwise null (the login screen then hides the
+  /// "Create account" link).
+  static SignUpService? signUpServiceOf(BuildContext context) {
+    final service = serviceOf(context);
+    return service is SignUpService ? service as SignUpService : null;
   }
 }

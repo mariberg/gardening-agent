@@ -16,8 +16,9 @@ class UserProfile {
   factory UserProfile.fromJson(Map<String, dynamic> json) {
     return UserProfile(
       userId: json['user_id'] as String,
-      name: json['name'] as String,
-      email: json['email'] as String,
+      // A newly provisioned profile can lack a name or email.
+      name: json['name'] as String? ?? '',
+      email: json['email'] as String? ?? '',
       location: _locationLabel(json['location']),
       createdAt: DateTime.parse(json['created_at'] as String),
     );

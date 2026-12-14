@@ -5,6 +5,7 @@ import '../../services/session_service.dart';
 import 'login_screen.dart';
 import 'splash_loading_screen.dart';
 import '../home/app_shell.dart';
+import 'profile_bootstrap_gate.dart';
 
 /// Root widget that switches between [SplashLoadingScreen], [LoginScreen], and
 /// [AppShell] based on the current [AuthStatus].
@@ -28,12 +29,13 @@ class RouteGuard extends StatelessWidget {
     return switch (status) {
       AuthStatus.loading => const SplashLoadingScreen(key: ValueKey('splash')),
       AuthStatus.unauthenticated ||
-      AuthStatus.error =>
-        const LoginScreen(key: ValueKey('login')),
-      AuthStatus.authenticated => AppShell(
-          key: const ValueKey('shell'),
-          sessionService: sessionService,
-        ),
+      AuthStatus.error => const LoginScreen(key: ValueKey('login')),
+      // The gate makes sure a new account has its profile and garden before
+      // the app starts calling the API.
+      AuthStatus.authenticated => ProfileBootstrapGate(
+        key: const ValueKey('shell'),
+        child: AppShell(sessionService: sessionService),
+      ),
     };
   }
 }

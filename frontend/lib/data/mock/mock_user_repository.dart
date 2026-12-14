@@ -1,3 +1,4 @@
+import '../../models/garden_location.dart';
 import '../../models/garden_statistics.dart';
 import '../../models/user_profile.dart';
 import '../../repositories/user_repository.dart';
@@ -17,6 +18,9 @@ class MockUserRepository implements UserRepository {
   }
 
   @override
+  Future<UserProfile> ensureProfile() async => _profile;
+
+  @override
   Future<GardenStatistics> getGardenStatistics() async {
     return const GardenStatistics(
       totalPlants: 3,
@@ -28,6 +32,18 @@ class MockUserRepository implements UserRepository {
   @override
   Future<void> signOut() async {
     // No-op for mock implementation
+  }
+
+  @override
+  Future<UserProfile> updateLocation(GardenLocation location) async {
+    _profile = UserProfile(
+      userId: _profile.userId,
+      name: _profile.name,
+      email: _profile.email,
+      location: location.label,
+      createdAt: _profile.createdAt,
+    );
+    return _profile;
   }
 
   @override

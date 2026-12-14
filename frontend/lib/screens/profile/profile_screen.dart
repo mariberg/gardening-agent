@@ -18,7 +18,11 @@ import 'widgets/sign_out_button.dart';
 /// [RepositoryProvider], and displays profile information, settings sections,
 /// and sign-out functionality.
 class ProfileScreen extends StatefulWidget {
-  const ProfileScreen({super.key});
+  const ProfileScreen({super.key, this.reloadSignal});
+
+  /// When this notifies (the tab was selected), the profile and stats are
+  /// fetched again.
+  final Listenable? reloadSignal;
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
@@ -33,6 +37,31 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _isSigningOut = false;
 
   @override
+  void initState() {
+    super.initState();
+    widget.reloadSignal?.addListener(_onReloadSignal);
+  }
+
+  @override
+  void didUpdateWidget(ProfileScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.reloadSignal != widget.reloadSignal) {
+      oldWidget.reloadSignal?.removeListener(_onReloadSignal);
+      widget.reloadSignal?.addListener(_onReloadSignal);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.reloadSignal?.removeListener(_onReloadSignal);
+    super.dispose();
+  }
+
+  void _onReloadSignal() {
+    if (_hasLoadedData) _loadData(silent: true);
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (!_hasLoadedData) {
@@ -41,11 +70,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  Future<void> _loadData() async {
-    setState(() {
-      _isLoading = true;
-      _hasError = false;
-    });
+  /// A [silent] reload (tab re-selected) keeps what is on screen instead of
+  /// showing a spinner, and keeps it if the fetch fails.
+  Future<void> _loadData({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _hasError = false;
+      });
+    }
     try {
       final userRepo = RepositoryProvider.of<UserRepository>(context);
       final results = await Future.wait([
@@ -57,9 +90,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _userProfile = results[0] as UserProfile;
         _gardenStats = results[1] as GardenStatistics;
         _isLoading = false;
+        _hasError = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || silent) return;
       setState(() {
         _isLoading = false;
         _hasError = true;
@@ -101,9 +135,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
     if (_hasError) {
@@ -114,10 +146,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             children: [
               const Text('Something went wrong. Please try again.'),
               const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: _loadData,
-                child: const Text('Retry'),
-              ),
+              ElevatedButton(onPressed: _loadData, child: const Text('Retry')),
             ],
           ),
         ),
@@ -146,11 +175,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               heading: 'Account',
               children: [
                 SettingsRow(label: 'Name', value: profile.name, onTap: () {}),
-                SettingsRow(
-                  label: 'Email',
-                  value: profile.email,
-                  onTap: () {},
-                ),
+                SettingsRow(label: 'Email', value: profile.email, onTap: () {}),
                 SettingsRow(
                   label: 'Location',
                   value: profile.location,

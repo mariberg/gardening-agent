@@ -87,6 +87,22 @@ def _without_none(item: dict) -> dict:
     return {k: v for k, v in item.items() if v is not None}
 
 
+def _first_watering_date(planted_at: str, species_data: Optional[dict]) -> Optional[str]:
+    """When a new plant is first due for watering, as an ISO date.
+
+    Planting date + the species' watering frequency, but never in the past:
+    a plant added with an old planting date is due today. Without this the
+    plant has no `next_watering_date` and never appears on the Water screen
+    until it has been watered once. None when the species has no frequency.
+    """
+    frequency = _watering_frequency_days(species_data)
+    if not frequency:
+        return None
+    planted_on = datetime.fromisoformat(planted_at).date()
+    today = datetime.now(timezone.utc).date()
+    return max(planted_on + timedelta(days=frequency), today).isoformat()
+
+
 def create_plant(
     garden_id: str,
     species_id: Optional[str],
@@ -115,13 +131,15 @@ def create_plant(
         raise ApiError(400, "not_found", f"Species '{species_id}' not found. " + _SPECIES_ID_HINT)
 
     now = _now_iso()
+    planted_at = _validate_timestamp("planted_at", planted_at) if planted_at else now
     item = _without_none({
         "species_id": species_id,
         "nickname": nickname,
         "emoji": emoji or None,
         "garden_location": garden_location or None,
-        "planted_at": _validate_timestamp("planted_at", planted_at) if planted_at else now,
+        "planted_at": planted_at,
         "status": "thriving",
+        "next_watering_date": _first_watering_date(planted_at, species_data),
         "updated_at": now,
     })
 

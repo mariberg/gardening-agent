@@ -11,7 +11,12 @@ class AiSummaryCard extends StatelessWidget {
     super.key,
     required this.summaryText,
     required this.weatherChips,
+    this.refreshing = false,
   });
+
+  /// True while a newer summary is being generated. The current text stays
+  /// visible and a small "Updating" note shows next to the badge.
+  final bool refreshing;
 
   /// The AI-generated summary text to display.
   /// When null the card shows a "being prepared" placeholder (Requirement 6.3).
@@ -55,6 +60,26 @@ class AiSummaryCard extends StatelessWidget {
                   fontWeight: FontWeight.w500,
                 ),
               ),
+              if (refreshing) ...[
+                const Spacer(),
+                const SizedBox(
+                  width: 10,
+                  height: 10,
+                  child: CircularProgressIndicator(
+                    key: Key('ai_summary_refreshing'),
+                    strokeWidth: 1.5,
+                    color: AppColors.heroSubtitle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                const Text(
+                  'Updating',
+                  style: TextStyle(
+                    color: AppColors.heroSubtitle,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 12),

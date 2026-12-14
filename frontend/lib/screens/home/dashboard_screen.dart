@@ -9,8 +9,10 @@ import '../../models/plant_instance.dart';
 import '../../repositories/action_log_repository.dart';
 import '../../repositories/dashboard_repository.dart';
 import '../../repositories/plant_repository.dart';
+import '../../repositories/user_repository.dart';
 import '../../services/session_service.dart';
 import 'home_cubit.dart';
+import 'widgets/add_plant_sheet.dart';
 import 'widgets/alert_card.dart';
 import 'widgets/dashboard_header.dart';
 import 'widgets/plant_grid.dart';
@@ -58,8 +60,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     // Initialise HomeCubit lazily so RepositoryProvider is accessible.
     // _isLoading guard ensures we don't recreate on every rebuild.
     if (_isLoading) {
-      final dashboardRepo =
-          RepositoryProvider.of<DashboardRepository>(context);
+      final dashboardRepo = RepositoryProvider.of<DashboardRepository>(context);
       _homeCubit = HomeCubit(dashboardRepo);
       _homeCubit.addListener(_onCubitChanged);
     }
@@ -81,8 +82,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final plantRepo = RepositoryProvider.of<PlantRepository>(context);
     final actionLogRepo = RepositoryProvider.of<ActionLogRepository>(context);
 
-    // Fire session-open once per session (Requirement 7.5). Fire-and-forget.
-    unawaited(widget.sessionService.triggerIfNeeded());
+    // Fire session-open once per session (Requirement 7.5). Fire-and-forget,
+    // but remember whether it fired: if so a fresher summary is being generated
+    // and the cached one shown first should be replaced when it arrives.
+    final sessionOpenFired = widget.sessionService.triggerIfNeeded();
 
     try {
       final plants = await plantRepo.getAllPlants();
@@ -103,7 +106,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       });
 
       // Start dashboard-summary fetch + polling via the cubit.
-      unawaited(_homeCubit.loadDashboard());
+      unawaited(_loadSummary(sessionOpenFired));
     } catch (e) {
       // PlantRepository failure is critical — show error.
       if (!mounted) return;
@@ -112,6 +115,43 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _isLoading = false;
       });
     }
+  }
+
+  Future<void> _loadSummary(Future<bool> sessionOpenFired) async {
+    final fired = await sessionOpenFired;
+    if (!mounted) return;
+    await _homeCubit.loadDashboard(expectUpdate: fired);
+  }
+
+  /// Asks for a new AI summary after the garden changed. The cached summary
+  /// describes the garden as it was, so it would otherwise stay until the next
+  /// app start.
+  Future<void> _refreshSummary() async {
+    var location = '';
+    try {
+      location = (await RepositoryProvider.of<UserRepository>(context)
+              .getUserProfile())
+          .location;
+    } catch (e) {
+      debugPrint('Could not read the profile for the summary refresh: $e');
+    }
+    if (!mounted) return;
+    await _homeCubit.refreshSummary(location);
+  }
+
+  /// Opens the Add plant sheet and reloads the plant list if one was added.
+  Future<void> _addPlant() async {
+    final created = await AddPlantSheet.show(context);
+    if (created == null || !mounted) return;
+    try {
+      final plants = await RepositoryProvider.of<PlantRepository>(
+        context,
+      ).getAllPlants();
+      if (mounted) setState(() => _plants = plants);
+    } catch (e) {
+      debugPrint('Could not refresh plants after adding one: $e');
+    }
+    unawaited(_refreshSummary());
   }
 
   @override
@@ -137,8 +177,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   _isLoading = true;
                   _error = null;
                 });
-                WidgetsBinding.instance
-                    .addPostFrameCallback((_) => _loadData());
+                WidgetsBinding.instance.addPostFrameCallback(
+                  (_) => _loadData(),
+                );
               },
               child: const Text('Retry'),
             ),
@@ -158,7 +199,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
 
     // For fallback / exception-exhausted case, override the summary text.
-    final bool showFallback = cubitState is HomeSummaryFallback ||
+    final bool showFallback =
+        cubitState is HomeSummaryFallback ||
         (cubitState is HomeLoaded && cubitState.summaryFallback);
     if (showFallback) {
       summary = DashboardSummary(
@@ -181,19 +223,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final matchingPlant = _plants.where(
         (p) => p.instanceId == mostRecentIssue!.instanceId,
       );
-      issueNickname =
-          matchingPlant.isNotEmpty ? matchingPlant.first.nickname : 'Unknown';
+      issueNickname = matchingPlant.isNotEmpty
+          ? matchingPlant.first.nickname
+          : 'Unknown';
     }
 
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          DashboardHeader(summary: summary),
+          DashboardHeader(
+            summary: summary,
+            refreshing:
+                cubitState is HomeLoaded && cubitState.summaryRefreshing,
+          ),
           if (mostRecentIssue != null)
             AlertCard(entry: mostRecentIssue, plantNickname: issueNickname!),
           const SizedBox(height: 16),
-          PlantsSectionHeader(count: _plants.length),
+          PlantsSectionHeader(count: _plants.length, onAdd: _addPlant),
           const SizedBox(height: 12),
           PlantGrid(plants: _plants),
           const SizedBox(height: 24),

@@ -15,6 +15,7 @@ import 'package:garden_app/repositories/dashboard_repository.dart';
 import 'package:garden_app/repositories/user_repository.dart';
 import 'package:garden_app/models/dashboard_summary.dart';
 import 'package:garden_app/models/user_profile.dart';
+import 'package:garden_app/models/garden_location.dart';
 import 'package:garden_app/models/garden_statistics.dart';
 
 // ---------------------------------------------------------------------------
@@ -52,12 +53,19 @@ class _StubUserRepository implements UserRepository {
   Future<UserProfile> getUserProfile() async => _fixedProfile;
 
   @override
+  Future<UserProfile> ensureProfile() async => _fixedProfile;
+
+  @override
   Future<GardenStatistics> getGardenStatistics() async {
     throw UnimplementedError('not used in these tests');
   }
 
   @override
   Future<UserProfile> updateUserProfile(Map<String, String> fields) async {
+    throw UnimplementedError('not used in these tests');
+  }
+  @override
+  Future<UserProfile> updateLocation(GardenLocation location) async {
     throw UnimplementedError('not used in these tests');
   }
 

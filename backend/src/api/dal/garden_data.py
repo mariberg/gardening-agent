@@ -53,6 +53,27 @@ def get_garden_metadata(garden_id: str) -> Optional[dict]:
     return resp.get("Item")
 
 
+def create_garden_record(garden_id: str, item: dict) -> bool:
+    """Create the Garden_Record (``sort_key = "GARDEN"``) only if it doesn't exist.
+
+    Returns True if created, False if it already existed. Never overwrites.
+    """
+    record = dict(item)
+    record["garden_id"] = garden_id
+    record["sort_key"] = "GARDEN"
+    record["entity_type"] = "garden"
+    try:
+        _get_table().put_item(
+            Item=record,
+            ConditionExpression="attribute_not_exists(garden_id)",
+        )
+    except ClientError as exc:
+        if _is_condition_failure(exc):
+            return False
+        raise
+    return True
+
+
 def update_garden_location(
     garden_id: str,
     latitude: float,

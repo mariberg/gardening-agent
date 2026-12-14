@@ -14,7 +14,9 @@ from aws_lambda_powertools.event_handler.api_gateway import Router
 
 from src.api.dal import garden_data, user_profiles
 from src.api.errors import ApiError
-from src.api.middleware import require_garden
+from datetime import datetime, timezone
+
+from src.api.middleware import get_claims, require_garden
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +87,66 @@ def _parse_location(location: Any) -> tuple[float, float, Optional[str]]:
             raise ApiError(400, "validation_error", "'location.city' must be a non-empty string.")
         city = city.strip()
     return latitude, longitude, city
+
+
+def _display_name_from_claims(claims: dict) -> str:
+    """Pick a display name: the ``name`` claim, else the email's local part."""
+    name = (claims.get("name") or "").strip()
+    if not name:
+        name = (claims.get("email") or "").split("@")[0].strip()
+    return (name or "Gardener")[:100]
+
+
+@router.post("/users/me")
+def provision_me():
+    """POST /api/v1/users/me — make sure the signed-in user has a profile and garden.
+
+    Called by the app after sign-in. It is deliberately not behind
+    ``require_garden`` (a brand-new user has no profile yet), so it reads the
+    verified ``sub`` from the authorizer claims itself and only ever creates
+    records for that user.
+
+    Idempotent and race-safe: if the profile already exists it is returned
+    unchanged (200); otherwise a garden (id ``garden-<sub>``) and a profile are
+    created with conditional writes (201). Location is set later via PATCH.
+    """
+    claims = get_claims()
+    sub = (claims.get("sub") or "").strip()
+    if not sub:
+        raise ApiError(401, "invalid_sub", "Token sub claim is missing.")
+
+    existing = user_profiles.get_profile(sub)
+    if existing:
+        garden = garden_data.get_garden_metadata(existing["garden_id"])
+        return _build_user_response(existing, garden)
+
+    garden_id = f"garden-{sub}"
+    name = _display_name_from_claims(claims)
+    created_at = datetime.now(timezone.utc).isoformat()
+
+    # Garden first: a profile must never point at a garden that doesn't exist.
+    garden_data.create_garden_record(garden_id, {
+        "garden_name": f"{name}'s Garden",
+        "owner_user_id": sub,
+        "created_at": created_at,
+    })
+
+    profile = {
+        "user_id": sub,
+        "garden_id": garden_id,
+        "display_name": name,
+        "created_at": created_at,
+    }
+    email = (claims.get("email") or "").strip()
+    if email:
+        profile["email"] = email
+
+    if not user_profiles.create_profile(profile):
+        # Another request created it first: return what is stored.
+        profile = user_profiles.get_profile(sub) or profile
+        return _build_user_response(profile, garden_data.get_garden_metadata(garden_id))
+
+    return _build_user_response(profile, garden_data.get_garden_metadata(garden_id)), 201
 
 
 @router.get("/users/me")

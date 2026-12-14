@@ -7,6 +7,7 @@ import '../config/app_config.dart';
 import 'auth_notifier.dart';
 import 'auth_service.dart';
 import 'auth_state.dart';
+import 'sign_up_service.dart';
 import 'token_store.dart';
 
 /// Returns `true` if [expiry] is within 5 minutes of [now] or has already passed.
@@ -21,7 +22,7 @@ bool isRefreshRequired(DateTime expiry, DateTime now) =>
 ///
 /// Pool ID and client ID are placeholder constants — replace them with real
 /// values from the backend CloudFormation stack before shipping.
-class CognitoAuthService implements AuthService {
+class CognitoAuthService implements AuthService, SignUpService {
   final AuthNotifier _notifier;
   final TokenStore _tokenStore;
   final CognitoUserPool _userPool;
@@ -34,10 +35,11 @@ class CognitoAuthService implements AuthService {
     required AuthNotifier notifier,
     required TokenStore tokenStore,
     CognitoUserPool? userPool,
-  })  : _notifier = notifier,
-        _tokenStore = tokenStore,
-        _userPool = userPool ??
-            CognitoUserPool(AppConfig.cognitoPoolId, AppConfig.cognitoClientId);
+  }) : _notifier = notifier,
+       _tokenStore = tokenStore,
+       _userPool =
+           userPool ??
+           CognitoUserPool(AppConfig.cognitoPoolId, AppConfig.cognitoClientId);
 
   // ---------------------------------------------------------------------------
   // Sign-in (Requirements 2.1–2.9, 9.3, 9.6)
@@ -47,11 +49,11 @@ class CognitoAuthService implements AuthService {
   Future<void> signIn(String email, String password) async {
     _notifier.setState(const AuthState.loading());
     try {
-      await _doSignIn(email, password)
-          .timeout(const Duration(seconds: 30));
+      await _doSignIn(email, password).timeout(const Duration(seconds: 30));
     } on TimeoutException {
       _notifier.setState(
-          const AuthState.error('Sign-in failed. Please try again.'));
+        const AuthState.error('Sign-in failed. Please try again.'),
+      );
     } catch (e) {
       _notifier.setState(AuthState.error(_mapCognitoError(e)));
     }
@@ -59,8 +61,10 @@ class CognitoAuthService implements AuthService {
 
   Future<void> _doSignIn(String email, String password) async {
     final user = CognitoUser(email, _userPool);
-    final authDetails =
-        AuthenticationDetails(username: email, password: password);
+    final authDetails = AuthenticationDetails(
+      username: email,
+      password: password,
+    );
 
     final session = await user.authenticateUser(authDetails);
 
@@ -68,7 +72,8 @@ class CognitoAuthService implements AuthService {
     // Treat null as a sign-in failure with the generic message.
     if (session == null) {
       _notifier.setState(
-          const AuthState.error('Sign-in failed. Please try again.'));
+        const AuthState.error('Sign-in failed. Please try again.'),
+      );
       return;
     }
 
@@ -84,8 +89,9 @@ class CognitoAuthService implements AuthService {
 
     // Cognito refresh tokens default to 30 days; there is no `exp` in the
     // refresh token JWT, so we approximate from now.
-    final refreshTokenExpiry =
-        DateTime.now().toUtc().add(const Duration(days: 30));
+    final refreshTokenExpiry = DateTime.now().toUtc().add(
+      const Duration(days: 30),
+    );
 
     try {
       await _tokenStore.writeTokens(
@@ -98,13 +104,85 @@ class CognitoAuthService implements AuthService {
     } catch (_) {
       // SecureStorage unavailable (Requirement 9.6) — clean up and report.
       await _tokenStore.deleteTokens();
-      _notifier.setState(const AuthState.error(
-          'Unable to store credentials securely. Please try again.'));
+      _notifier.setState(
+        const AuthState.error(
+          'Unable to store credentials securely. Please try again.',
+        ),
+      );
       return;
     }
 
     _notifier.setState(const AuthState.authenticated());
   }
+
+  // ---------------------------------------------------------------------------
+  // Sign-up (self-service account creation)
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<void> signUp({
+    required String name,
+    required String email,
+    required String password,
+  }) async {
+    await _signUpCall(
+      () => _userPool.signUp(
+        email,
+        password,
+        userAttributes: [AttributeArg(name: 'name', value: name)],
+      ),
+    );
+  }
+
+  @override
+  Future<void> confirmSignUp({
+    required String email,
+    required String code,
+  }) async {
+    await _signUpCall(
+      () => CognitoUser(email, _userPool).confirmRegistration(code.trim()),
+    );
+  }
+
+  @override
+  Future<void> resendConfirmationCode(String email) async {
+    await _signUpCall(
+      () async => CognitoUser(email, _userPool).resendConfirmationCode(),
+    );
+  }
+
+  /// Runs a Cognito sign-up call with a timeout and maps every failure to a
+  /// [SignUpException] with a user-facing message.
+  Future<void> _signUpCall(Future<dynamic> Function() call) async {
+    try {
+      await call().timeout(const Duration(seconds: 30));
+    } on TimeoutException {
+      throw const SignUpException('This is taking too long. Please try again.');
+    } on CognitoClientException catch (e) {
+      throw SignUpException(_mapSignUpError(e.code), code: e.code);
+    } catch (_) {
+      throw const SignUpException('Something went wrong. Please try again.');
+    }
+  }
+
+  String _mapSignUpError(String? code) => switch (code) {
+    'UsernameExistsException' => 'An account with this email already exists.',
+    'InvalidPasswordException' =>
+      'Your password needs 8+ characters with upper and lower case '
+          'letters, a number and a symbol.',
+    'InvalidParameterException' => 'Please check your details and try again.',
+    'CodeMismatchException' => 'That code is not right. Please try again.',
+    'ExpiredCodeException' => 'That code has expired. Request a new one.',
+    'NotAuthorizedException' =>
+      'This account is already confirmed. Please sign in.',
+    'LimitExceededException' ||
+    'TooManyRequestsException' ||
+    'TooManyFailedAttemptsException' =>
+      'Too many attempts. Please wait a moment and try again.',
+    'UserNotFoundException' =>
+      'We could not find that account. Please create it again.',
+    _ => 'Something went wrong. Please try again.',
+  };
 
   // ---------------------------------------------------------------------------
   // Cognito error mapping (Requirements 2.4–2.7)
@@ -117,11 +195,10 @@ class CognitoAuthService implements AuthService {
   /// exists (Req 2.4, 2.5). `UserNotConfirmedException` gets its own message
   /// (Req 2.6). All other errors produce the generic fallback (Req 2.7).
   String _mapCognitoError(dynamic error) {
-    final code =
-        error is CognitoClientException ? (error.code ?? '') : '';
+    final code = error is CognitoClientException ? (error.code ?? '') : '';
     return switch (code) {
-      'NotAuthorizedException' || 'UserNotFoundException' =>
-        'Incorrect email or password',
+      'NotAuthorizedException' ||
+      'UserNotFoundException' => 'Incorrect email or password',
       'UserNotConfirmedException' =>
         'Account not confirmed. Please contact support.',
       _ => 'Sign-in failed. Please try again.',
@@ -253,7 +330,8 @@ class CognitoAuthService implements AuthService {
           await _userPool.getCurrentUser() ?? CognitoUser('', _userPool);
       final session = await cognitoUser.refreshSession(cognitoRefreshToken);
 
-      if (session == null) throw const AuthException('Refresh failed: null session');
+      if (session == null)
+        throw const AuthException('Refresh failed: null session');
 
       final newAccessToken = session.accessToken.jwtToken!;
       final newIdToken = session.idToken.jwtToken!;

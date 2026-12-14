@@ -9,6 +9,20 @@ from src.api.errors import ApiError
 logger = logging.getLogger(__name__)
 
 
+def get_claims() -> dict:
+    """Return the Cognito claims API Gateway put on the request, or {}.
+
+    The claims come from the Cognito authorizer, which has already verified the
+    token, so they can be trusted. Never read identity from the body or query.
+    """
+    from src.api.router import app  # noqa: PLC0415  (lazy: avoids a circular import)
+
+    try:
+        return app.current_event.request_context.authorizer.claims or {}
+    except AttributeError:
+        return {}
+
+
 def require_garden(fn: Callable) -> Callable:
     """Decorator that resolves the caller's garden_id from their Cognito sub claim.
 
@@ -29,18 +43,10 @@ def require_garden(fn: Callable) -> Callable:
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        # Lazy import to avoid circular dependency with router.py
-        from src.api.router import app  # noqa: PLC0415
-
         from src.api.dal.user_profiles import get_profile  # noqa: PLC0415
 
         # Extract sub claim from API Gateway authorizer context
-        try:
-            claims = app.current_event.request_context.authorizer.claims or {}
-        except AttributeError:
-            claims = {}
-
-        sub = (claims.get("sub") or "").strip()
+        sub = (get_claims().get("sub") or "").strip()
         if not sub:
             raise ApiError(401, "invalid_sub", "Token sub claim is missing.")
 
