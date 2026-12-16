@@ -21,19 +21,34 @@ class ChatMessage {
   final bool isError;
 }
 
-/// Manages the local conversation for one action log's chat thread.
+/// Manages the local conversation for one chat thread: an action log's thread
+/// ([ChatCubit.new]) or the garden-wide one ([ChatCubit.custom]).
 ///
-/// [sendMessage] awaits [ActionLogRepository.chatMessage], which posts the
-/// message and polls until the turn completes. While that future is in flight
-/// [isPending] is true (drives the "thinking" indicator) and further sends are
-/// ignored. [resetChat] calls the DELETE endpoint and clears the conversation.
+/// [sendMessage] awaits the repository call, which posts the message and polls
+/// until the turn completes. While that future is in flight [isPending] is
+/// true (drives the "thinking" indicator) and further sends are ignored.
+/// [resetChat] calls the DELETE endpoint and clears the conversation.
 ///
 /// Requirements: 13.2, 13.3
 class ChatCubit extends ChangeNotifier {
-  ChatCubit(this._repo, this.actionId);
+  ChatCubit(ActionLogRepository repo, String this.actionId)
+    : _send = ((message) => repo.chatMessage(actionId, message)),
+      _reset = (() => repo.resetChat(actionId));
 
-  final ActionLogRepository _repo;
-  final String actionId;
+  /// A cubit for any chat thread: [send] posts a message and returns the reply,
+  /// [reset] deletes the thread on the server.
+  ChatCubit.custom({
+    required Future<ChatResponse> Function(String message) send,
+    required Future<void> Function() reset,
+  }) : _send = send,
+       _reset = reset,
+       actionId = null;
+
+  final Future<ChatResponse> Function(String message) _send;
+  final Future<void> Function() _reset;
+
+  /// The action log this chat is about, or null for the garden-wide chat.
+  final String? actionId;
 
   final List<ChatMessage> _messages = [];
   bool _isPending = false;
@@ -61,22 +76,50 @@ class ChatCubit extends ChangeNotifier {
     _notify();
 
     try {
-      final response = await _repo.chatMessage(actionId, trimmed);
-      _messages.add(ChatMessage(
-        text: response.reply,
-        isUser: false,
-        diagnosisCard: response.diagnosisCard,
-      ));
+      final response = await _send(trimmed);
+      _messages.add(
+        ChatMessage(
+          text: response.reply,
+          isUser: false,
+          diagnosisCard: response.diagnosisCard,
+        ),
+      );
     } on ApiException catch (e) {
       _messages.add(ChatMessage(text: e.message, isUser: false, isError: true));
     } catch (_) {
-      _messages.add(const ChatMessage(
-        text: 'Something went wrong. Please try again.',
-        isUser: false,
-        isError: true,
-      ));
+      _messages.add(
+        const ChatMessage(
+          text: 'Something went wrong. Please try again.',
+          isUser: false,
+          isError: true,
+        ),
+      );
     } finally {
       _isPending = false;
+      _notify();
+    }
+  }
+
+  bool _startedFresh = false;
+
+  /// Makes the server forget any earlier conversation, once.
+  ///
+  /// The server keeps a chat's history but the app only shows messages from the
+  /// current run, so without this a reopened app would show an empty chat to an
+  /// assistant that still remembers the last one. Sending is blocked while it
+  /// runs. Failures are ignored: the chat still works, it just may remember more
+  /// than the screen shows.
+  Future<void> ensureFreshSession() async {
+    if (_startedFresh) return;
+    _startedFresh = true;
+    _isResetting = true;
+    _notify();
+    try {
+      await _reset();
+    } catch (_) {
+      // Not worth interrupting the user for.
+    } finally {
+      _isResetting = false;
       _notify();
     }
   }
@@ -90,16 +133,18 @@ class ChatCubit extends ChangeNotifier {
     _notify();
 
     try {
-      await _repo.resetChat(actionId);
+      await _reset();
       _messages.clear();
     } on ApiException catch (e) {
       _messages.add(ChatMessage(text: e.message, isUser: false, isError: true));
     } catch (_) {
-      _messages.add(const ChatMessage(
-        text: 'Could not reset the chat. Please try again.',
-        isUser: false,
-        isError: true,
-      ));
+      _messages.add(
+        const ChatMessage(
+          text: 'Could not reset the chat. Please try again.',
+          isUser: false,
+          isError: true,
+        ),
+      );
     } finally {
       _isResetting = false;
       _notify();

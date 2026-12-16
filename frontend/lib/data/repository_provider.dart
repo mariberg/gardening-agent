@@ -4,6 +4,7 @@ import '../repositories/action_log_repository.dart';
 import '../repositories/care_instruction_repository.dart';
 import '../repositories/photo_repository.dart';
 import '../repositories/dashboard_repository.dart';
+import '../repositories/garden_chat_repository.dart';
 import '../repositories/plant_repository.dart';
 import '../repositories/user_repository.dart';
 import '../repositories/watering_repository.dart';
@@ -22,6 +23,10 @@ class RepositoryProvider extends InheritedWidget {
   final UserRepository userRepository;
   final WateringRepository wateringRepository;
 
+  /// Optional: only the garden chat button needs it, and most screens (and
+  /// tests) are built without one. Looking it up without one is an error.
+  final GardenChatRepository? gardenChatRepository;
+
   const RepositoryProvider({
     super.key,
     required this.plantRepository,
@@ -31,6 +36,7 @@ class RepositoryProvider extends InheritedWidget {
     required this.dashboardRepository,
     required this.userRepository,
     required this.wateringRepository,
+    this.gardenChatRepository,
     required super.child,
   });
 
@@ -55,9 +61,21 @@ class RepositoryProvider extends InheritedWidget {
     if (T == DashboardRepository) return provider!.dashboardRepository as T;
     if (T == UserRepository) return provider!.userRepository as T;
     if (T == WateringRepository) return provider!.wateringRepository as T;
+    if (T == GardenChatRepository) {
+      final repo = provider!.gardenChatRepository;
+      assert(repo != null, 'No GardenChatRepository was provided');
+      return repo as T;
+    }
 
     throw ArgumentError('Unknown repository type: $T');
   }
+
+  /// Whether the nearest [RepositoryProvider] has a [GardenChatRepository].
+  static bool hasGardenChat(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<RepositoryProvider>()
+          ?.gardenChatRepository !=
+      null;
 
   @override
   bool updateShouldNotify(RepositoryProvider oldWidget) =>
@@ -67,5 +85,6 @@ class RepositoryProvider extends InheritedWidget {
       photoRepository != oldWidget.photoRepository ||
       dashboardRepository != oldWidget.dashboardRepository ||
       userRepository != oldWidget.userRepository ||
-      wateringRepository != oldWidget.wateringRepository;
+      wateringRepository != oldWidget.wateringRepository ||
+      gardenChatRepository != oldWidget.gardenChatRepository;
 }

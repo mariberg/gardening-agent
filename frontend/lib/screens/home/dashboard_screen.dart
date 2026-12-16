@@ -243,7 +243,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           PlantsSectionHeader(count: _plants.length, onAdd: _addPlant),
           const SizedBox(height: 12),
           PlantGrid(plants: _plants),
-          const SizedBox(height: 24),
+          // Room for the floating chat button so it never covers the last row.
+          const SizedBox(height: 88),
         ],
       ),
     );

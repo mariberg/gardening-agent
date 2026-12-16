@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../../data/repository_provider.dart';
+import '../../repositories/garden_chat_repository.dart';
 import '../../services/session_service.dart';
 import '../../theme/app_colors.dart';
+import '../chat/chat_cubit.dart';
+import '../chat/garden_chat_screen.dart';
 import '../plants/plants_screen.dart';
 import '../profile/profile_screen.dart';
 import '../watering/watering_screen.dart';
@@ -27,8 +31,27 @@ class _AppShellState extends State<AppShell> {
   final _plants = ValueNotifier<int>(0);
   final _profile = ValueNotifier<int>(0);
 
+  /// The garden chat conversation. It lives as long as the shell so that
+  /// closing and reopening the chat shows the same messages.
+  ChatCubit? _gardenChat;
+
+  ChatCubit _gardenChatCubit() {
+    return _gardenChat ??= () {
+      final repo = RepositoryProvider.of<GardenChatRepository>(context);
+      return ChatCubit.custom(
+        send: repo.sendMessage,
+        reset: repo.resetChat,
+      );
+    }();
+  }
+
+  /// Whether this app was built with a garden chat. The chat button is only
+  /// shown when it was.
+  bool get _hasGardenChat => RepositoryProvider.hasGardenChat(context);
+
   @override
   void dispose() {
+    _gardenChat?.dispose();
     _watering.dispose();
     _plants.dispose();
     _profile.dispose();
@@ -58,6 +81,18 @@ class _AppShellState extends State<AppShell> {
 
     return Scaffold(
       body: IndexedStack(index: _currentIndex, children: screens),
+      // The chat button floats above the bottom bar on the Home tab only.
+      floatingActionButton: _currentIndex == 0 && _hasGardenChat
+          ? FloatingActionButton(
+              key: const Key('garden_chat_fab'),
+              tooltip: 'Ask the garden assistant',
+              backgroundColor: AppColors.darkGreen,
+              foregroundColor: Colors.white,
+              onPressed: () =>
+                  GardenChatScreen.show(context, _gardenChatCubit()),
+              child: const Icon(Icons.chat_bubble_outline),
+            )
+          : null,
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _currentIndex,
         onTap: _onTabTapped,

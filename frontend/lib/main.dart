@@ -9,6 +9,7 @@ import 'package:garden_app/config/app_config.dart';
 import 'package:garden_app/data/http/http_action_log_repository.dart';
 import 'package:garden_app/data/http/http_care_instruction_repository.dart';
 import 'package:garden_app/data/http/http_dashboard_repository.dart';
+import 'package:garden_app/data/http/http_garden_chat_repository.dart';
 import 'package:garden_app/data/http/http_photo_repository.dart';
 import 'package:garden_app/data/http/http_plant_repository.dart';
 import 'package:garden_app/data/http/http_user_repository.dart';
@@ -130,6 +131,7 @@ class _GardenAppState extends State<GardenApp> {
       dashboardRepository: _dashboardRepository,
       userRepository: _userRepository,
       wateringRepository: HttpWateringRepository(widget.apiClient),
+      gardenChatRepository: HttpGardenChatRepository(widget.apiClient),
       child: MaterialApp(
         title: 'Garden App',
         debugShowCheckedModeBanner: false,

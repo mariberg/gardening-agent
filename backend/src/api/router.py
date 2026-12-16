@@ -116,6 +116,13 @@ def _handle_chat_turn(payload: dict) -> None:
         logger.error("chat_turn received but run_log_chat_turn is not available")
         return
     runner(payload.get("garden_id"), payload.get("action_id"), payload.get("turn_id"))
+def _handle_garden_chat_turn(payload: dict) -> None:
+    """Run one async turn of the garden-wide chat."""
+    from src.api import agent_runner  # noqa: PLC0415
+
+    agent_runner.run_garden_chat_turn(payload.get("garden_id"), payload.get("turn_id"))
+
+
 def _handle_review_care_instruction(payload: dict) -> None:
     """Placeholder: AI review of a submitted care instruction is not implemented yet."""
     logger.info(
@@ -125,6 +132,7 @@ def _handle_review_care_instruction(payload: dict) -> None:
 _ASYNC_HANDLERS = {
     "session_open": _handle_session_open,
     "chat_turn": _handle_chat_turn,
+    "garden_chat_turn": _handle_garden_chat_turn,
     "review_care_instruction": _handle_review_care_instruction,
 }
 # ---------------------------------------------------------------------------

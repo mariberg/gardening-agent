@@ -4,6 +4,7 @@ import '../../models/action_log_entry.dart';
 import '../../models/chat_response.dart';
 import '../../network/api_client.dart';
 import '../../repositories/action_log_repository.dart';
+import 'chat_turn_runner.dart';
 
 /// HTTP implementation of [ActionLogRepository].
 ///
@@ -162,46 +163,14 @@ class HttpActionLogRepository implements ActionLogRepository {
     String actionId,
     String message, {
     List<String> imageRefs = const [],
-  }) async {
-    try {
-      final path = '/api/v1/action-logs/$actionId/chat';
-      final postResp = await _client.post(
-        path,
+  }) =>
+      runChatTurn(
+        _client,
+        '/api/v1/action-logs/$actionId/chat',
         body: {'message': message, 'image_refs': imageRefs},
+        pollInterval: _pollInterval,
+        pollTimeout: _pollTimeout,
       );
-      final turnId =
-          (jsonDecode(postResp.body) as Map<String, dynamic>)['turn_id']
-              as String;
-
-      final deadline = DateTime.now().add(_pollTimeout);
-      while (true) {
-        await Future<void>.delayed(_pollInterval);
-        final pollResp = await _client
-            .get('$path?turn_id=${Uri.encodeQueryComponent(turnId)}');
-        final data = jsonDecode(pollResp.body) as Map<String, dynamic>;
-        switch (data['status'] as String?) {
-          case 'done':
-            return ChatResponse.fromJson(data);
-          case 'error':
-            throw ApiException.synthetic(
-              0,
-              'chat_error',
-              data['error'] as String? ?? 'Chat turn failed',
-            );
-          default:
-            break; // pending (or unknown): keep polling
-        }
-        if (!DateTime.now().isBefore(deadline)) {
-          throw ApiException.synthetic(
-              0, 'timeout', 'Timed out waiting for chat reply');
-        }
-      }
-    } on ApiException {
-      rethrow;
-    } catch (e) {
-      throw ApiException(0, ApiError.synthetic('network_error', e.toString()));
-    }
-  }
 
   /// DELETE /api/v1/action-logs/{actionId}/chat
   ///

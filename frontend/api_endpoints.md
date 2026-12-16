@@ -17,7 +17,7 @@ All endpoints are prefixed with `/api/v1`. All requests require an `Authorizatio
 7. [Log Action Sheet](#7-log-action-sheet)
 8. [Photo Gallery & Photo Detail](#8-photo-gallery--photo-detail)
 9. [Care Instructions](#9-care-instructions)
-10. [AI Agent Triggers](#10-ai-agent-triggers)
+10. [AI Agent Triggers and Chat](#10-ai-agent-triggers)
 11. [Shared Data Models](#11-shared-data-models)
 
 ---
@@ -690,6 +690,41 @@ The analysis result is then available at `GET /api/v1/photos/{photo_id}`.
 
 ---
 
+### 10.3 Garden chat (garden-wide assistant)
+
+A chat with the garden assistant about the garden as a whole (plants, watering, weather). It can also log actions and add plants. One conversation per garden; the server keeps its history. It follows the same async turn pattern as the per-log chat (`POST /api/v1/action-logs/{action_id}/chat`).
+
+```
+POST   /api/v1/agent/chat
+GET    /api/v1/agent/chat?turn_id=...
+DELETE /api/v1/agent/chat
+```
+
+**POST request body**
+```json
+{ "message": "What needs watering today?" }
+```
+
+**POST response** `202`
+```json
+{ "turn_id": "uuid", "status": "pending" }
+```
+
+`400` for a missing or blank message. `409 turn_in_progress` if the previous turn started less than 5 minutes ago and is still pending.
+
+**GET response** (poll every ~1.5 s until `done` or `error`)
+```json
+{ "status": "pending" }
+{ "status": "done", "reply": "Your rose is due today.", "diagnosis_card": null }
+{ "status": "error", "error": "The assistant couldn't answer right now. Please try again." }
+```
+
+`404` if `turn_id` is not the thread's current turn. A turn pending for more than 5 minutes is reported as `error`.
+
+**DELETE** resets the conversation. It is idempotent and always answers `200 {"status": "deleted"}`. The app calls it the first time the chat is opened in a session, so the screen and the assistant start from the same empty conversation.
+
+---
+
 ## 11. Shared Data Models
 
 ### PlantStatus
@@ -738,3 +773,6 @@ The analysis result is then available at `GET /api/v1/photos/{photo_id}`.
 | Care | POST | `/api/v1/care-instructions` | Submit new instruction |
 | Agent | POST | `/api/v1/agent/session-open` | Trigger session AI work |
 | Agent | POST | `/api/v1/agent/analyse-photo` | Trigger photo analysis |
+| Garden chat | POST | `/api/v1/agent/chat` | Start a chat turn |
+| Garden chat | GET | `/api/v1/agent/chat?turn_id=` | Poll a chat turn |
+| Garden chat | DELETE | `/api/v1/agent/chat` | Reset the conversation |

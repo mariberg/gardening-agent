@@ -8,6 +8,7 @@ Key scheme (partition key ``garden_id``, sort key ``sort_key``):
            | ANALYSIS#<photo_id>
            | DASHBOARD
            | CHAT#<action_id>
+           | CHAT#garden          (the garden-wide chat, see GARDEN_CHAT_ID)
 """
 
 import json
@@ -305,6 +306,10 @@ def put_dashboard_summary(garden_id: str, item: dict) -> None:
 TURN_PENDING = "pending"
 TURN_DONE = "done"
 TURN_ERROR = "error"
+
+#: Thread id of the garden-wide chat. A thread is keyed ``CHAT#<id>``; action log
+#: threads use the log's UUID, so this fixed id can never collide with one.
+GARDEN_CHAT_ID = "garden"
 
 #: A pending turn older than this is considered abandoned.
 STALE_TURN_AFTER = timedelta(minutes=5)

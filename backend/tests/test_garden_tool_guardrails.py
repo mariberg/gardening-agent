@@ -916,6 +916,25 @@ class TestLogChatTools:
         assert not unchecked, f"Add {unchecked} to ALL_AGENT_TOOLS and EXPECTED_PARAMS."
 
 
+class TestGardenChatTools:
+    def test_garden_chat_tools_are_pinned(self):
+        """Adding a tool to the garden-wide chat agent must be a deliberate, reviewed change."""
+        assert ar.GARDEN_CHAT_TOOLS == [
+            ar.get_garden_plants,
+            ar.get_plant_species,
+            ar.list_species,
+            ar.get_recent_plant_logs,
+            ar.get_weather,
+            ar.get_watering_due,
+            ar.create_action_log,
+            ar.add_plant,
+        ]
+
+    def test_garden_chat_prompt_documents_every_action_type(self):
+        for action in ActionType:
+            assert action.value in ar.GARDEN_CHAT_SYSTEM_PROMPT
+
+
 class TestLogChatPrompt:
     LOG_CONTEXT = {
         "log": {"action_id": "a-1", "instance_id": "rose-01", "action_type": "issue_found",

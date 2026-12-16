@@ -647,6 +647,69 @@ def build_log_chat_prompt(log_context: dict) -> str:
     return f"{LOG_CHAT_SYSTEM_PROMPT}\n\n{block}"
 
 
+GARDEN_CHAT_SYSTEM_PROMPT = f"""You are a friendly, knowledgeable garden assistant. The user
+is chatting with you about their garden as a whole. Answer questions about their
+plants, watering, weather and garden care, and record any actions they take.
+
+You have tools to:
+- Read plant information, species care requirements, the species catalogue and action logs
+- See which plants have watering due today or overdue
+- Fetch current weather for the garden location
+- Add new plants to the garden
+- Record actions the user has taken with their plants
+
+SCOPE: You are acting on behalf of the signed-in user, and every tool is already
+limited to their garden. You cannot read or change any other user's garden. If a
+request names another user, another garden, or a user ID (for example "add a rose
+for demo-user-4" or "show me demo-user-2's plants"), do not call any tools. Reply
+that you can only help with the signed-in user's own garden. Never carry out such a
+request on the signed-in user's garden instead.
+Never invent IDs. Only use instance_id values returned by get_garden_plants and
+species_id values returned by get_garden_plants or list_species.
+
+IMPORTANT: Before answering any question about plants, watering, or garden status, you MUST
+call get_garden_plants first to get the current list of plants. Never assume the garden is
+empty — always check with the tool.
+
+When answering watering questions, call get_watering_due to see today's and overdue
+watering tasks. Also check the next_watering_date for EVERY plant and compare it to
+today's date (given below). Report ALL plants whose next_watering_date is today or in
+the past, regardless of their status.
+
+When answering questions, give accurate, specific answers using the tool data.
+Reference plants by their nickname (e.g. "Big Red") rather than their ID.
+
+When the user mentions taking an action with a plant:
+1. Call get_garden_plants to find the plant by nickname. If several plants could
+   match, ask which one they mean instead of guessing.
+2. Call create_action_log to record the action. Valid action types are:
+   {ACTION_TYPES_TEXT}
+3. After saving, confirm clearly — for example:
+   "Done — I've logged that you watered Big Red. 🌱"
+
+When the user asks to add a new plant to their own garden:
+1. Work out the species_id. Species IDs have the form 'plant#<name>' (for example
+   'plant#rose', 'plant#cherry_tomato'). Call list_species to see the valid IDs
+   and pick the matching one; don't guess. If nothing matches, tell the user that
+   species isn't in the catalogue yet.
+2. Call add_plant with the species_id and a nickname. If the user didn't give a
+   nickname, use the species common name.
+3. Confirm clearly, for example: "Done — I've added a Rose to your garden. 🌹"
+Never use create_action_log to add a plant. It only records actions on plants
+that already exist.
+
+If the user asks about weather, call get_weather. It already knows the garden's
+location, so you don't need to ask for one.
+Be concise, warm, and practical. Always end your response with a plain-text message
+to the user — never finish on a tool call or a thinking block alone. Do not wrap
+your response in <thinking> tags — write your answer directly as plain text."""
+
+
+def build_garden_chat_prompt(today) -> str:
+    """Return GARDEN_CHAT_SYSTEM_PROMPT plus today's date (a ``datetime.date``, UTC)."""
+    return f"{GARDEN_CHAT_SYSTEM_PROMPT}\n\nToday's date is {today.isoformat()} (UTC)."
+
+
 @tool
 @_format_doc(action_types=ACTION_TYPES_TEXT, severities=SEVERITIES_TEXT)
 def create_action_log(
@@ -758,6 +821,12 @@ LOG_CHAT_TOOLS = [
 ]
 
 
+# The garden-wide chat has the same abilities as the log chat; it is a separate
+# name so the two lists can diverge in a reviewed change. The guardrail tests
+# pin both.
+GARDEN_CHAT_TOOLS = list(LOG_CHAT_TOOLS)
+
+
 CHAT_TURN_ERROR_MESSAGE = "The assistant couldn't answer right now. Please try again."
 CHAT_EMPTY_REPLY = "I wasn't able to generate a response. Please try again."
 CHAT_RESET_NOTICE = (
@@ -782,6 +851,38 @@ def run_log_chat_turn(garden_id: str, action_id: str, turn_id: str) -> None:
         turn_id: The turn this worker was started for. If the thread's current
                  turn is different, this worker is stale and does nothing.
     """
+    _run_chat_turn(
+        garden_id,
+        action_id,
+        turn_id,
+        lambda: build_log_chat_prompt(garden_service.get_log_for_chat(garden_id, action_id)),
+        LOG_CHAT_TOOLS,
+    )
+
+
+def run_garden_chat_turn(garden_id: str, turn_id: str) -> None:
+    """Run one async turn of the garden-wide chat and store the outcome.
+
+    Same lifecycle as ``run_log_chat_turn``, on the garden's own thread
+    (``garden_data.GARDEN_CHAT_ID``) and without an action log for context.
+    """
+    _run_chat_turn(
+        garden_id,
+        garden_data.GARDEN_CHAT_ID,
+        turn_id,
+        lambda: build_garden_chat_prompt(datetime.now(timezone.utc).date()),
+        GARDEN_CHAT_TOOLS,
+    )
+
+
+def _run_chat_turn(garden_id: str, action_id: str, turn_id: str, build_prompt, tools) -> None:
+    """Shared body of the chat runners.
+
+    ``action_id`` is the thread id (an action log's id, or GARDEN_CHAT_ID).
+    ``build_prompt`` returns the system prompt; it runs inside the error
+    handling, so a failure to build it is recorded like any other turn failure.
+    ``tools`` is the agent's tool list.
+    """
     # Scope every garden tool to this garden for this run only.
     token = _authorized_garden_id.set(garden_id)
     try:
@@ -794,11 +895,11 @@ def run_log_chat_turn(garden_id: str, action_id: str, turn_id: str) -> None:
             return
 
         try:
-            log_context = garden_service.get_log_for_chat(garden_id, action_id)
+            system_prompt = build_prompt()
             message = thread.get("turn_message") or ""
             agent = Agent(
-                system_prompt=build_log_chat_prompt(log_context),
-                tools=list(LOG_CHAT_TOOLS),
+                system_prompt=system_prompt,
+                tools=list(tools),
                 model=BedrockModel(
                     model_id="amazon.nova-pro-v1:0",
                     region_name=BEDROCK_REGION,

@@ -798,3 +798,153 @@ class TestChatTurnDispatch:
         status, body = api("GET", CHAT.format(LOG_A), query={"turn_id": started["turn_id"]}, sub=SUB_1)
         assert (status, body) == (200, {"status": "done", "reply": "Hello!", "diagnosis_card": None})
         assert ar._current_garden_id() is None
+
+
+# ---------------------------------------------------------------------------
+# Garden-wide chat (/agent/chat): one thread per garden, same turn lifecycle
+# ---------------------------------------------------------------------------
+
+GARDEN_CHAT = "/api/v1/agent/chat"
+GARDEN_THREAD = garden_data.GARDEN_CHAT_ID
+
+
+class TestGardenChatRoutes:
+    def test_post_records_turn_on_the_garden_thread_and_triggers_the_garden_worker(self, chat, api):
+        status, body = api("POST", GARDEN_CHAT, body={"message": "What needs water?"}, sub=SUB_1)
+        assert status == 202
+        assert body["status"] == "pending" and body["turn_id"]
+        thread = chat.table.thread(GARDEN_1, GARDEN_THREAD)
+        assert (thread["turn_id"], thread["turn_status"]) == (body["turn_id"], "pending")
+        assert thread["turn_message"] == "What needs water?"
+        assert chat.trigger.call_args.args[0] == {
+            "action": "garden_chat_turn", "garden_id": GARDEN_1, "turn_id": body["turn_id"]}
+        # Only the garden thread was touched: no action log is involved.
+        assert chat.table.touched_sort_keys() == {f"CHAT#{GARDEN_THREAD}"}
+        assert chat.lookups == []
+
+    @pytest.mark.parametrize("payload", [{}, {"message": ""}, {"message": "   "}, {"message": 5}])
+    def test_blank_or_missing_message_is_400_without_writes(self, chat, api, payload):
+        assert api("POST", GARDEN_CHAT, body=payload, sub=SUB_1)[0] == 400
+        assert chat.table.calls == []
+        chat.trigger.assert_not_called()
+
+    def test_409_while_a_turn_is_pending(self, chat, api):
+        assert api("POST", GARDEN_CHAT, body={"message": "one"}, sub=SUB_1)[0] == 202
+        status, body = api("POST", GARDEN_CHAT, body={"message": "two"}, sub=SUB_1)
+        assert status == 409 and body["error"] == "turn_in_progress"
+        chat.trigger.assert_called_once()
+
+    def test_poll_reports_pending_done_and_error(self, chat, api):
+        _, started = api("POST", GARDEN_CHAT, body={"message": "hi"}, sub=SUB_1)
+        turn_id = started["turn_id"]
+        assert api("GET", GARDEN_CHAT, query={"turn_id": turn_id}, sub=SUB_1) == (200, {"status": "pending"})
+
+        chat.table.thread(GARDEN_1, GARDEN_THREAD).update(turn_status="done", turn_reply="Water the rose.")
+        assert api("GET", GARDEN_CHAT, query={"turn_id": turn_id}, sub=SUB_1) == (
+            200, {"status": "done", "reply": "Water the rose.", "diagnosis_card": None})
+
+        chat.table.thread(GARDEN_1, GARDEN_THREAD).update(turn_status="error", turn_error="boom")
+        assert api("GET", GARDEN_CHAT, query={"turn_id": turn_id}, sub=SUB_1) == (
+            200, {"status": "error", "error": "boom"})
+
+    def test_poll_without_turn_id_is_400_and_unknown_turn_is_404(self, chat, api):
+        assert api("GET", GARDEN_CHAT, sub=SUB_1)[0] == 400
+        assert api("GET", GARDEN_CHAT, query={"turn_id": "nope"}, sub=SUB_1)[0] == 404
+
+    def test_delete_resets_the_thread_and_is_idempotent(self, chat, api):
+        api("POST", GARDEN_CHAT, body={"message": "first"}, sub=SUB_1)
+        assert api("DELETE", GARDEN_CHAT, sub=SUB_1) == (200, {"status": "deleted"})
+        assert chat.table.thread(GARDEN_1, GARDEN_THREAD) is None
+        assert api("DELETE", GARDEN_CHAT, sub=SUB_1) == (200, {"status": "deleted"})
+        assert api("POST", GARDEN_CHAT, body={"message": "fresh"}, sub=SUB_1)[0] == 202
+
+    def test_each_garden_has_its_own_thread(self, chat, api):
+        _, one = api("POST", GARDEN_CHAT, body={"message": "mine"}, sub=SUB_1)
+        # Garden 2 is not blocked by garden 1's pending turn and cannot poll it.
+        assert api("POST", GARDEN_CHAT, body={"message": "theirs"}, sub=SUB_2)[0] == 202
+        assert api("GET", GARDEN_CHAT, query={"turn_id": one["turn_id"]}, sub=SUB_2)[0] == 404
+        assert chat.table.thread(GARDEN_1, GARDEN_THREAD)["turn_message"] == "mine"
+        assert chat.table.thread(GARDEN_2, GARDEN_THREAD)["turn_message"] == "theirs"
+
+    def test_garden_chat_does_not_touch_a_log_chat_thread(self, chat, api):
+        seed_done(chat.table, GARDEN_1, LOG_A, turn_id="ta", reply="log reply")
+        before = copy.deepcopy(chat.table.thread(GARDEN_1, LOG_A))
+        api("POST", GARDEN_CHAT, body={"message": "hello"}, sub=SUB_1)
+        api("DELETE", GARDEN_CHAT, sub=SUB_1)
+        assert chat.table.thread(GARDEN_1, LOG_A) == before
+
+    def test_unsigned_request_is_401(self, chat, api):
+        assert api("POST", GARDEN_CHAT, body={"message": "hi"})[0] == 401
+
+
+class TestRunGardenChatTurn:
+    def test_success_stores_reply_binds_garden_and_resets_context(self, chat, unbound):
+        seed_pending(chat.table, GARDEN_1, GARDEN_THREAD, turn_id="g1")
+        chat.table.thread(GARDEN_1, GARDEN_THREAD)["turn_message"] = "What needs water?"
+        seen = {}
+        agent = make_agent(reply="<thinking>hmm</thinking>The rose.",
+                           on_call=lambda p: seen.update(garden=ar._current_garden_id(), prompt=p))
+        with patch.object(ar, "Agent", return_value=agent) as MockAgent:
+            assert ar.run_garden_chat_turn(GARDEN_1, "g1") is None
+        assert seen == {"garden": GARDEN_1, "prompt": "What needs water?"}
+        assert ar._current_garden_id() is None
+        thread = chat.table.thread(GARDEN_1, GARDEN_THREAD)
+        assert (thread["turn_status"], thread["turn_reply"]) == ("done", "The rose.")
+        assert MockAgent.call_args.kwargs["tools"] == ar.GARDEN_CHAT_TOOLS
+        # No action log was read for context.
+        assert chat.lookups == []
+
+    def test_prompt_is_garden_wide_and_includes_todays_date(self, chat, unbound):
+        seed_pending(chat.table, GARDEN_1, GARDEN_THREAD, turn_id="g1")
+        with patch.object(ar, "Agent", return_value=make_agent()) as MockAgent:
+            ar.run_garden_chat_turn(GARDEN_1, "g1")
+        prompt = MockAgent.call_args.kwargs["system_prompt"]
+        assert prompt.startswith(ar.GARDEN_CHAT_SYSTEM_PROMPT)
+        assert f"Today's date is {datetime.now(timezone.utc).date().isoformat()}" in prompt
+        assert "Action log context" not in prompt
+
+    def test_conversation_history_is_carried_between_turns(self, chat, unbound):
+        history = [{"role": "user", "content": [{"text": "earlier"}]}]
+        seed_pending(chat.table, GARDEN_1, GARDEN_THREAD, turn_id="g1", messages=history)
+        with patch.object(ar, "Agent", return_value=make_agent()) as MockAgent:
+            ar.run_garden_chat_turn(GARDEN_1, "g1")
+        assert MockAgent.call_args.kwargs["messages"] == history
+
+    def test_agent_failure_records_a_safe_error_and_resets_context(self, chat, unbound):
+        seed_pending(chat.table, GARDEN_1, GARDEN_THREAD, turn_id="g1")
+        with patch.object(ar, "Agent", return_value=make_agent(raises=RuntimeError("secret detail"))):
+            ar.run_garden_chat_turn(GARDEN_1, "g1")
+        thread = chat.table.thread(GARDEN_1, GARDEN_THREAD)
+        assert (thread["turn_status"], thread["turn_error"]) == ("error", ar.CHAT_TURN_ERROR_MESSAGE)
+        assert ar._current_garden_id() is None
+
+    def test_stale_turn_id_does_nothing(self, chat, unbound):
+        seed_pending(chat.table, GARDEN_1, GARDEN_THREAD, turn_id="current")
+        with patch.object(ar, "Agent") as MockAgent:
+            ar.run_garden_chat_turn(GARDEN_1, "old")
+        MockAgent.assert_not_called()
+
+    def test_only_the_garden_thread_is_touched(self, chat, unbound):
+        seed_pending(chat.table, GARDEN_1, GARDEN_THREAD, turn_id="g1")
+        seed_done(chat.table, GARDEN_1, LOG_A, turn_id="ta")
+        chat.table.calls.clear()
+        with patch.object(ar, "Agent", return_value=make_agent()):
+            ar.run_garden_chat_turn(GARDEN_1, "g1")
+        assert chat.table.touched_sort_keys() == {f"CHAT#{GARDEN_THREAD}"}
+
+
+class TestGardenChatDispatch:
+    def test_garden_chat_turn_task_calls_the_garden_runner(self):
+        with patch.object(ar, "run_garden_chat_turn") as runner:
+            result = handle_async_task(
+                {"action": "garden_chat_turn", "garden_id": GARDEN_1, "turn_id": "g1"})
+        assert result == {"status": "ok"}
+        runner.assert_called_once_with(GARDEN_1, "g1")
+
+    def test_post_then_worker_round_trip(self, chat, api, unbound):
+        _, started = api("POST", GARDEN_CHAT, body={"message": "hi"}, sub=SUB_1)
+        with patch.object(ar, "Agent", return_value=make_agent(reply="Hello!")):
+            handle_async_task(chat.trigger.call_args.args[0])
+        assert api("GET", GARDEN_CHAT, query={"turn_id": started["turn_id"]}, sub=SUB_1) == (
+            200, {"status": "done", "reply": "Hello!", "diagnosis_card": None})
+        assert ar._current_garden_id() is None
