@@ -9,7 +9,6 @@ import '../../models/plant_instance.dart';
 import '../../repositories/action_log_repository.dart';
 import '../../repositories/dashboard_repository.dart';
 import '../../repositories/plant_repository.dart';
-import '../../repositories/user_repository.dart';
 import '../../services/session_service.dart';
 import 'home_cubit.dart';
 import 'widgets/add_plant_sheet.dart';
@@ -30,9 +29,18 @@ import 'widgets/plants_section_header.dart';
 /// repository throws, and silently hides the alert card if the action log
 /// repository throws.
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key, required this.sessionService});
+  const DashboardScreen({
+    super.key,
+    required this.sessionService,
+    this.reloadSignal,
+  });
 
   final SessionService sessionService;
+
+  /// When this notifies (the Home tab was selected, or the chat was closed), the
+  /// plants, issues and AI summary are fetched again. Other screens and the chat
+  /// can change the garden, and this tab is built once and kept alive.
+  final Listenable? reloadSignal;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -50,8 +58,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
+    widget.reloadSignal?.addListener(_reload);
     // Schedule data fetch after the first frame so context is available.
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadData());
+  }
+
+  @override
+  void didUpdateWidget(DashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.reloadSignal != widget.reloadSignal) {
+      oldWidget.reloadSignal?.removeListener(_reload);
+      widget.reloadSignal?.addListener(_reload);
+    }
   }
 
   @override
@@ -72,6 +90,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   @override
   void dispose() {
+    widget.reloadSignal?.removeListener(_reload);
     _homeCubit
       ..removeListener(_onCubitChanged)
       ..dispose();
@@ -123,20 +142,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
     await _homeCubit.loadDashboard(expectUpdate: fired);
   }
 
-  /// Asks for a new AI summary after the garden changed. The cached summary
-  /// describes the garden as it was, so it would otherwise stay until the next
-  /// app start.
-  Future<void> _refreshSummary() async {
-    var location = '';
+  /// Fetches the plants, issues and summary again without a spinner, keeping
+  /// what is on screen if a fetch fails. The backend marks the summary as
+  /// refreshing when the garden changed since it was generated, and the cubit
+  /// then keeps polling until the new one arrives.
+  Future<void> _reload() async {
+    // The first load (or its retry) is still in charge.
+    if (_isLoading || _error != null || !mounted) return;
+    final plantRepo = RepositoryProvider.of<PlantRepository>(context);
+    final actionLogRepo = RepositoryProvider.of<ActionLogRepository>(context);
     try {
-      location = (await RepositoryProvider.of<UserRepository>(context)
-              .getUserProfile())
-          .location;
+      final plants = await plantRepo.getAllPlants();
+      var issues = _unresolvedIssues;
+      try {
+        issues = await actionLogRepo.getUnresolvedIssues();
+      } catch (e) {
+        debugPrint('ActionLogRepository error (non-critical): $e');
+      }
+      if (!mounted) return;
+      setState(() {
+        _plants = plants;
+        _unresolvedIssues = issues;
+      });
     } catch (e) {
-      debugPrint('Could not read the profile for the summary refresh: $e');
+      debugPrint('Could not reload the dashboard: $e');
     }
-    if (!mounted) return;
-    await _homeCubit.refreshSummary(location);
+    if (mounted) unawaited(_homeCubit.loadDashboard());
   }
 
   /// Opens the Add plant sheet and reloads the plant list if one was added.
@@ -151,7 +182,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     } catch (e) {
       debugPrint('Could not refresh plants after adding one: $e');
     }
-    unawaited(_refreshSummary());
+    // The backend started a new summary when the plant was saved: pick it up.
+    if (mounted) unawaited(_homeCubit.loadDashboard());
   }
 
   @override
@@ -242,7 +274,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const SizedBox(height: 16),
           PlantsSectionHeader(count: _plants.length, onAdd: _addPlant),
           const SizedBox(height: 12),
-          PlantGrid(plants: _plants),
+          PlantGrid(plants: _plants, onReturned: _reload),
           // Room for the floating chat button so it never covers the last row.
           const SizedBox(height: 88),
         ],

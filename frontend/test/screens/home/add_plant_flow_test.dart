@@ -9,6 +9,7 @@ import 'package:garden_app/data/mock/mock_user_repository.dart';
 import 'package:garden_app/data/mock/mock_watering_repository.dart';
 import 'package:garden_app/data/repository_provider.dart';
 import 'package:garden_app/models/dashboard_summary.dart';
+import 'package:garden_app/models/plant_instance.dart';
 import 'package:garden_app/models/species.dart';
 import 'package:garden_app/repositories/dashboard_repository.dart';
 import 'package:garden_app/screens/home/dashboard_screen.dart';
@@ -19,20 +20,46 @@ class _FailingSpeciesPlantRepository extends MockPlantRepository {
   Future<List<Species>> getSpecies() async => throw Exception('boom');
 }
 
-/// Always serves the same cached summary and records session-open triggers,
-/// like a backend whose agent has not finished regenerating yet.
+/// Serves the same cached summary, flagged `refreshing` once told the garden
+/// changed (as the backend does when a plant is saved).
 class _CachedSummaryDashboardRepository implements DashboardRepository {
-  int triggers = 0;
+  bool refreshing = false;
 
   @override
   Future<DashboardSummary> getDashboardSummary() async => DashboardSummary(
-    aiSummaryText: 'Three plants, all fine.',
-    weatherChips: const [],
-    generatedAt: DateTime.utc(2026, 12, 14, 8),
-  );
+        aiSummaryText: 'Three plants, all fine.',
+        weatherChips: const [],
+        generatedAt: DateTime.utc(2026, 12, 14, 8),
+        refreshing: refreshing,
+      );
 
   @override
-  Future<void> triggerSessionOpen(String userLocation) async => triggers++;
+  Future<void> triggerSessionOpen(String userLocation) async {}
+}
+
+/// A plant repository whose writes mark the dashboard summary as refreshing.
+class _ChangingPlantRepository extends MockPlantRepository {
+  _ChangingPlantRepository(this.dashboard);
+
+  final _CachedSummaryDashboardRepository dashboard;
+
+  @override
+  Future<PlantInstance> createPlant({
+    required String speciesId,
+    required String nickname,
+    String? emoji,
+    String? gardenLocation,
+    DateTime? plantedAt,
+  }) {
+    dashboard.refreshing = true;
+    return super.createPlant(
+      speciesId: speciesId,
+      nickname: nickname,
+      emoji: emoji,
+      gardenLocation: gardenLocation,
+      plantedAt: plantedAt,
+    );
+  }
 }
 
 Widget _buildApp(
@@ -142,35 +169,30 @@ void main() {
   });
 
   testWidgets(
-    'adding a plant asks for a fresh AI summary and shows "Updating"',
-    (tester) async {
-      final dashboard = _CachedSummaryDashboardRepository();
-      await tester.pumpWidget(
-        _buildApp(MockPlantRepository(), dashboard: dashboard),
-      );
-      await _openSheet(tester);
-      final triggersBefore = dashboard.triggers; // session-open at app start
+      'adding a plant shows "Updating" while the backend refreshes the summary',
+      (tester) async {
+    final dashboard = _CachedSummaryDashboardRepository();
+    await tester.pumpWidget(
+        _buildApp(_ChangingPlantRepository(dashboard), dashboard: dashboard));
+    await _openSheet(tester);
+    expect(find.byKey(const Key('ai_summary_refreshing')), findsNothing);
 
-      await tester.tap(find.byKey(const Key('species_dropdown')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Rose').last);
-      await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const Key('plant_nickname_field')),
-        'Rosie Jr',
-      );
-      await tester.pump();
-      await tester.tap(find.byKey(const Key('add_plant_save_button')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('species_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rose').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.byKey(const Key('plant_nickname_field')), 'Rosie Jr');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('add_plant_save_button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
 
-      expect(dashboard.triggers, triggersBefore + 1);
-      // The old summary stays up, flagged as updating.
-      expect(find.text('Three plants, all fine.'), findsOneWidget);
-      expect(find.byKey(const Key('ai_summary_refreshing')), findsOneWidget);
+    // The old summary stays up, flagged as updating.
+    expect(find.text('Three plants, all fine.'), findsOneWidget);
+    expect(find.byKey(const Key('ai_summary_refreshing')), findsOneWidget);
 
-      // Let the polling give up so no timer is left running.
-      await tester.pumpWidget(const SizedBox());
-    },
-  );
+    // Let the polling give up so no timer is left running.
+    await tester.pumpWidget(const SizedBox());
+  });
 }

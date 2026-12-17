@@ -90,5 +90,11 @@ void main() {
     await tester.tap(find.text('Plants'));
     await tester.pumpAndSettle();
     expect(find.text('Rosie'), findsOneWidget);
+
+    // Home was built before the plant existed too; coming back reloads it (it
+    // also re-checks whether the AI summary needs refreshing).
+    await tester.tap(find.text('Home'));
+    await tester.pumpAndSettle();
+    expect(find.text('Rosie'), findsOneWidget);
   });
 }

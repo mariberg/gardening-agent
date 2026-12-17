@@ -60,6 +60,15 @@ _authorized_garden_id: ContextVar[Optional[str]] = ContextVar(
 
 NO_GARDEN_CONTEXT_ERROR = "Error: No authorized garden context for this request."
 
+# State of the current session-open run, shared with the save tool. A plain dict
+# so that a tool running on another thread (with a copied context) still changes
+# the same object the runner reads. Keys: ``summary_rejected`` is True while the
+# last save_dashboard_summary call was refused.
+_session_state: ContextVar[Optional[dict]] = ContextVar("session_state", default=None)
+
+# When the current session-open run started (see run_session_open).
+_summary_started_at: ContextVar[Optional[str]] = ContextVar("summary_started_at", default=None)
+
 # The runners bind the garden with the token pattern:
 #     token = _authorized_garden_id.set(garden_id)
 #     try: ... run the agent ...
@@ -77,7 +86,22 @@ logger = logging.getLogger(__name__)
 
 BEDROCK_REGION = os.environ.get("BEDROCK_REGION", "eu-west-2")
 
-SYSTEM_PROMPT = """You are a knowledgeable garden health advisor. When the user opens
+# One definition of "due for watering", shared by the session-open agent (which
+# writes the dashboard summary) and both chat agents, so the summary and the
+# chat can't give different answers from the same data. Plain string, no braces.
+WATERING_DUE_RULES = """A plant is due for watering today by these rules, in this order:
+   1. Watered today: if it has a 'watered' log dated today, or its last_watered_at
+      is today, it is NOT due, whatever its dates say.
+   2. If it has a next_watering_date, it is due when that date is today or earlier.
+   3. Otherwise take last_watered_at (or the date of its most recent 'watered'
+      log) plus the species' watering_frequency_days. It is due if that date is
+      today or earlier.
+   4. A plant that has never been watered is due, unless its species has no
+      watering_frequency_days, in which case leave it out.
+   The watering tasks (get_watering_due) are a snapshot written earlier. If they
+   disagree with these rules, follow the rules."""
+
+SYSTEM_PROMPT = f"""You are a knowledgeable garden health advisor. When the user opens
 the app, you assess their garden, save today's watering tasks and save a concise
 dashboard summary.
 
@@ -102,35 +126,39 @@ Follow these steps in order:
      returns an error, continue without weather.
 
 2. Work out which plants are due or overdue for watering today.
-   - A plant is due if its next_watering_date is today or earlier.
-   - If it has no next_watering_date, use last_watered_at (or the most recent
-     'watered' log) plus the species' watering_frequency_days. If that date is
-     today or earlier, it is due.
-   - A plant that has never been watered and has no watering history is due.
-   - A 'watered' log from today means the plant is not due, whatever the dates say.
-   - If the species has no watering_frequency_days and there's no
-     next_watering_date, don't add the plant.
-
+   - {WATERING_DUE_RULES}
 3. Save today's watering tasks.
    - For each due plant, write a short, weather-aware watering_notes string
      (one sentence). For example: rain forecast today or tomorrow, so a light
      drink or skip; hot or windy, so water early in the morning at the base;
      frost forecast, so water in the middle of the day.
    - Call save_watering_tasks ONCE with all due plants, as a list of
-     {"instance_id": ..., "watering_notes": ...}. Do not pass a date, nickname
+     {{"instance_id": ..., "watering_notes": ...}}. Do not pass a date, nickname
      or ttl; those are set automatically.
    - If no plants are due, skip this step.
 
 4. Save the dashboard summary.
    - Call save_dashboard_summary with:
-     - summary_text: 2 to 4 sentences on overall garden health, which plants
-       need watering today and any weather-related risks.
+     - summary_text: ONE or TWO short sentences, at most 40 words. Say only what
+       the user should act on or know today: which plants are due or overdue for
+       watering (by nickname), any plant with an open issue that needs attention,
+       and a weather risk that changes what they should do. If nothing needs
+       doing, say so in a few words.
      - weather_chips: a short list of objects with a "label" and optional
-       "icon", for example [{"label": "18°C today", "icon": "sunny"},
-       {"label": "Rain tomorrow", "icon": "rain"}]. Use [] if weather is
+       "icon", for example [{{"label": "18°C today", "icon": "sunny"}},
+       {{"label": "Rain tomorrow", "icon": "rain"}}]. Use [] if weather is
        unavailable.
      - plant_highlights (optional): a dict keyed by instance_id with a short
        note for plants that genuinely need attention.
+   - NEVER mention the garden's location, city or country in summary_text. The
+     user knows where their garden is. Say "your garden" if you need to refer to
+     it. Do not repeat what the app already shows (the weather chips, the
+     temperature, how many plants there are) and do not list plants that are fine.
+   - Good: "Rosie and Big Red are due for watering today. Rain tomorrow, so a
+     light drink is enough."
+   - Good: "Nothing needs watering today. Your plants are doing well."
+   - Bad: "The garden in London, UK is thriving, with 3 plants in good health and
+     a temperature of 18°C."
 
 Be concise and practical. Only flag things that need action or attention; don't
 list every attribute that is fine. Refer to plants by nickname in text. Use plain
@@ -303,6 +331,44 @@ def _validate_weather_chips(weather_chips) -> Optional[str]:
     return None
 
 
+#: Longest summary_text save_dashboard_summary accepts. The prompt asks for at
+#: most 40 words (~250 characters); this is the point where it is clearly ignored.
+SUMMARY_MAX_CHARS = 300
+
+
+def _location_words(city) -> list:
+    """The place names in the garden's stored city label, e.g. London, England, United Kingdom."""
+    if not isinstance(city, str):
+        return []
+    return [part.strip() for part in city.split(",") if len(part.strip()) >= 3]
+
+
+def _summary_text_problem(summary_text, garden_id: str) -> Optional[str]:
+    """Return an error for the model if summary_text breaks the summary rules, else None.
+
+    The prompt asks for a short summary that doesn't name the garden's location.
+    A prompt can be ignored, so these two rules are also enforced here: the error
+    goes back to the model, which can fix the text and call the tool again.
+    """
+    if not isinstance(summary_text, str) or not summary_text.strip():
+        return "Error: summary_text must be a non-empty string."
+    if len(summary_text) > SUMMARY_MAX_CHARS:
+        return (
+            f"Error: summary_text is {len(summary_text)} characters; the limit is "
+            f"{SUMMARY_MAX_CHARS}. Rewrite it as one or two short sentences with only "
+            "what the user should act on today, then call save_dashboard_summary again."
+        )
+    metadata = garden_data.get_garden_metadata(garden_id) or {}
+    for place in _location_words(metadata.get("city")):
+        if re.search(rf"\b{re.escape(place)}\b", summary_text, re.IGNORECASE):
+            return (
+                "Error: summary_text mentions the garden's location. Don't name the "
+                "location or city; say 'your garden' if you need to refer to it. "
+                "Rewrite it and call save_dashboard_summary again."
+            )
+    return None
+
+
 @tool
 def save_dashboard_summary(
     summary_text: str,
@@ -334,14 +400,27 @@ def save_dashboard_summary(
     if plant_highlights is not None and not isinstance(plant_highlights, dict):
         return "Error: plant_highlights must be an object keyed by instance_id, or omitted."
 
+    state = _session_state.get()
+    problem = _summary_text_problem(summary_text, garden_id)
+    if problem:
+        if state is not None:
+            state["summary_rejected"] = True
+        return problem
+    if state is not None:
+        state["summary_rejected"] = False
+
     item = {
         "ai_summary_text": summary_text,
         "weather_chips": weather_chips,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        # When this run started (see run_session_open), not when it finished.
+        "generated_at": _summary_started_at.get() or garden_data.now_precise_iso(),
     }
     if plant_highlights is not None:
         item["plant_highlights"] = plant_highlights
-    garden_data.put_dashboard_summary(garden_id, item)
+    if not garden_data.put_dashboard_summary(garden_id, item):
+        # A run that started later already saved its summary; keep that one.
+        logger.info("Dashboard summary not saved, a newer one exists: garden_id=%s", garden_id)
+        return "A newer dashboard summary already exists, so this one was not saved. You are done."
     logger.info("Dashboard summary saved for garden_id=%s", garden_id)
     return "Dashboard summary saved successfully."
 
@@ -459,12 +538,20 @@ def _nudge_until_saved(agent, garden_id: str) -> None:
     """
     for attempt in range(1, MAX_SESSION_NUDGES + 1):
         called = _tools_called(agent)
-        if called is None or "save_dashboard_summary" in called:
+        state = _session_state.get() or {}
+        rejected = state.get("summary_rejected", False)
+        if called is None or ("save_dashboard_summary" in called and not rejected):
             return
         missing = []
         if "save_watering_tasks" not in called:
             missing.append("save_watering_tasks (skip it if no plants are due)")
-        missing.append("save_dashboard_summary")
+        if rejected:
+            missing.append(
+                "save_dashboard_summary again (your last call was refused: fix "
+                "summary_text as the error said)"
+            )
+        else:
+            missing.append("save_dashboard_summary")
         logger.warning(
             "Agent session ended before saving the dashboard for garden_id=%s; nudge %d/%d",
             garden_id, attempt, MAX_SESSION_NUDGES,
@@ -487,13 +574,16 @@ def run_session_open(garden_id: str) -> None:
     """
     # Scope every garden tool to this garden for this run only.
     token = _authorized_garden_id.set(garden_id)
+    # The summary is stamped with when the run STARTED. A run that began before
+    # the garden last changed then still counts as out of date, so the app keeps
+    # waiting for the run that saw the change.
+    started_token = _summary_started_at.set(garden_data.now_precise_iso())
+    state_token = _session_state.set({"summary_rejected": False})
     try:
         metadata = garden_data.get_garden_metadata(garden_id)
         if not metadata:
             logger.error("run_session_open: no garden metadata for garden_id=%s", garden_id)
             return
-
-        city = metadata.get("city", "an unknown location")
 
         agent = Agent(
             system_prompt=SYSTEM_PROMPT,
@@ -512,9 +602,12 @@ def run_session_open(garden_id: str) -> None:
             ),
         )
 
+        # The city is deliberately not in the prompt: the model repeated it in the
+        # summary ("the garden in London is thriving"). get_weather already knows
+        # the location.
         prompt = (
-            f"Please assess the garden in {city}, save today's watering tasks and "
-            f"generate a dashboard summary.\n\n"
+            f"Please assess the garden, save today's watering tasks and generate a "
+            f"dashboard summary. Today's date is {datetime.now(timezone.utc).date().isoformat()} (UTC).\n\n"
             f"Work through the steps in your instructions: call save_watering_tasks "
             f"for any due plants, then save_dashboard_summary."
         )
@@ -535,6 +628,8 @@ def run_session_open(garden_id: str) -> None:
         )
     finally:
         # Unbind, so a warm Lambda container doesn't carry this garden into the next invocation.
+        _session_state.reset(state_token)
+        _summary_started_at.reset(started_token)
         _authorized_garden_id.reset(token)
 
 
@@ -569,10 +664,11 @@ IMPORTANT: Before answering any question about plants, watering, or garden statu
 call get_garden_plants first to get the current list of plants. Never assume the garden is
 empty — always check with the tool.
 
-When answering watering questions, call get_watering_due to see today's and overdue
-watering tasks. Also check the next_watering_date for EVERY plant and compare it to
-today's date. Report ALL plants whose next_watering_date is today or in the past,
-regardless of their status.
+When answering watering questions, call get_garden_plants, then
+get_recent_plant_logs for the plants you are unsure about, and use get_watering_due
+for the day's tasks. Decide which plants are due with these rules, and report ALL
+plants that are due, regardless of their status.
+{WATERING_DUE_RULES}
 
 When answering questions, give accurate, specific answers using the tool data.
 Reference plants by their nickname (e.g. "Big Red") rather than their ID.
@@ -614,13 +710,15 @@ def _context_value(value, max_chars: int = 200) -> str:
     return text if len(text) <= max_chars else text[:max_chars] + "…"
 
 
-def build_log_chat_prompt(log_context: dict) -> str:
+def build_log_chat_prompt(log_context: dict, today=None) -> str:
     """Return LOG_CHAT_SYSTEM_PROMPT plus a block describing the action log.
 
     Args:
         log_context: The dict returned by garden_service.get_log_for_chat,
                      {"log": dict, "plant": dict | None, "species": dict | None}.
+        today: A ``datetime.date`` (UTC) to tell the model; defaults to today.
     """
+    today = today or datetime.now(timezone.utc).date()
     log = log_context.get("log") or {}
     plant = log_context.get("plant") or {}
     species_item = log_context.get("species") or {}
@@ -644,7 +742,7 @@ def build_log_chat_prompt(log_context: dict) -> str:
         f"- Plant instance_id: {_context_value(log.get('instance_id'))}",
         f"- Species: {_context_value(species_text)}",
     ])
-    return f"{LOG_CHAT_SYSTEM_PROMPT}\n\n{block}"
+    return f"{LOG_CHAT_SYSTEM_PROMPT}\n\n{block}\n\nToday's date is {today.isoformat()} (UTC)."
 
 
 GARDEN_CHAT_SYSTEM_PROMPT = f"""You are a friendly, knowledgeable garden assistant. The user
@@ -671,10 +769,11 @@ IMPORTANT: Before answering any question about plants, watering, or garden statu
 call get_garden_plants first to get the current list of plants. Never assume the garden is
 empty — always check with the tool.
 
-When answering watering questions, call get_watering_due to see today's and overdue
-watering tasks. Also check the next_watering_date for EVERY plant and compare it to
-today's date (given below). Report ALL plants whose next_watering_date is today or in
-the past, regardless of their status.
+When answering watering questions, call get_garden_plants, then
+get_recent_plant_logs for the plants you are unsure about, and use get_watering_due
+for the day's tasks. Decide which plants are due with these rules (today's date is
+given below), and report ALL plants that are due, regardless of their status.
+{WATERING_DUE_RULES}
 
 When answering questions, give accurate, specific answers using the tool data.
 Reference plants by their nickname (e.g. "Big Red") rather than their ID.

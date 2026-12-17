@@ -160,6 +160,7 @@ def dal():
          patch.object(ar, "_fetch_json", return_value=FAKE_WEATHER_RESPONSE) as fetch_json, \
          patch.object(ar.garden_data, "put_plant") as put_plant, \
          patch.object(ar.garden_data, "put_log") as put_log, \
+         patch.object(ar.garden_data, "update_plant_fields") as update_plant_fields, \
          patch.object(ar.garden_data, "list_plants", return_value=[]) as list_plants, \
          patch.object(ar.garden_data, "list_logs_for_plant", return_value=[]) as list_logs, \
          patch.object(ar.garden_data, "put_dashboard_summary") as put_dashboard, \
@@ -174,6 +175,7 @@ def dal():
             "fetch_json": fetch_json,
             "put_plant": put_plant,
             "put_log": put_log,
+            "update_plant_fields": update_plant_fields,
             "list_plants": list_plants,
             "list_logs_for_plant": list_logs,
             "put_dashboard_summary": put_dashboard,

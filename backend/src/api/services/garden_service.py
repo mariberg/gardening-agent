@@ -14,16 +14,21 @@ back to the model, which can retry or explain the problem to the user.
 Nothing is silently dropped or corrected.
 """
 
+import logging
 import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from src.api import async_trigger
 from src.api.dal import garden_data, watering_schedule
 from src.api.dal import species as species_dal
 from src.api.enums import ActionType, LoggedBy, Severity, validate_enum
 from src.api.errors import ApiError
+
+
+logger = logging.getLogger(__name__)
 
 
 # Species IDs are the garden_plants table's plant_id: "plant#<name>", e.g.
@@ -59,6 +64,27 @@ class CreatedActionLog:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def request_summary_refresh(garden_id: str) -> None:
+    """Note that the garden's data changed and regenerate the dashboard summary.
+
+    The summary is a cached snapshot, so any change to the garden (a plant added,
+    an action logged, plants watered) makes it out of date. This marks the
+    garden changed, which the dashboard route reports as ``refreshing`` until a
+    newer summary is saved, and starts the session-open agent that writes one.
+
+    Every write in this module calls it, so the Water tab, the log sheet and the
+    chat agent all keep the summary current the same way. It never raises: a
+    failure here must not fail the write that already succeeded.
+    """
+    try:
+        garden_data.mark_garden_changed(garden_id)
+        async_trigger.trigger_async(
+            {"action": "session_open", "garden_id": garden_id}, "garden-change"
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not request a summary refresh for garden_id=%s", garden_id)
 
 
 def _validate_timestamp(field_name: str, value) -> str:
@@ -145,6 +171,7 @@ def create_plant(
 
     instance_id = str(uuid.uuid4())
     garden_data.put_plant(garden_id, instance_id, item)
+    request_summary_refresh(garden_id)
     return CreatedPlant(instance_id=instance_id, item=item, species=species_data)
 
 
@@ -183,11 +210,18 @@ def create_action_log(
     occurred_at: Optional[str] = None,
     is_draft: bool = False,
     resolved: bool = False,
+    user_id: Optional[str] = None,
 ) -> CreatedActionLog:
     """Validate and write an action log for a plant in garden_id.
 
     The plant must exist in garden_id. A plant ID from another garden is
     treated the same as one that doesn't exist.
+
+    A confirmed (non-draft) `watered` log also does what bulk watering does:
+    completes today's watering task for the plant and moves its
+    `last_watered_at` / `next_watering_date` on. Otherwise a watering logged
+    one way would leave the plant due in every view that reads the dates or the
+    tasks. Any new log then asks for a fresh dashboard summary.
     """
     if not instance_id or not isinstance(instance_id, str):
         raise ApiError(400, "missing_field", "'instance_id' is required.")
@@ -212,6 +246,17 @@ def create_action_log(
         action_id=action_id,
         item=item,
     )
+    if item["action_type"] == ActionType.watered.value and not item["is_draft"]:
+        _apply_watering(
+            garden_id,
+            instance_id,
+            plant,
+            occurred_at,
+            today_task_keys=_today_task_keys(garden_id),
+            species_cache={},
+            user_id=user_id,
+        )
+    request_summary_refresh(garden_id)
     return CreatedActionLog(
         action_id=action_id,
         instance_id=instance_id,
@@ -280,6 +325,67 @@ def _watering_frequency_days(species_data: Optional[dict]) -> Optional[int]:
     return days if days > 0 else None
 
 
+def _today_task_keys(garden_id: str) -> set:
+    """Sort keys of today's watering tasks, so only tasks that exist get completed."""
+    return {
+        task.get("scheduled_date_instance_id")
+        for task in watering_schedule.list_due(garden_id, _today())
+    }
+
+
+def _apply_watering(
+    garden_id: str,
+    instance_id: str,
+    plant: dict,
+    occurred_at: str,
+    today_task_keys: set,
+    species_cache: dict,
+    user_id: Optional[str] = None,
+) -> None:
+    """What a watering does besides writing the log, for one plant.
+
+    Completes today's watering task for the plant, if there is one, and sets the
+    plant's `last_watered_at` and, when its species has a watering frequency,
+    `next_watering_date` = the watering's date + `watering_frequency_days`.
+    `species_cache` lets a caller watering many plants look each species up once.
+    """
+    task_key = f"{_today()}#{instance_id}"
+    if task_key in today_task_keys:
+        watering_schedule.mark_completed(
+            garden_id, task_key, completed_by=user_id, completed_at=occurred_at,
+        )
+
+    species_id = plant.get("species_id")
+    if species_id not in species_cache:
+        species_cache[species_id] = species_dal.get_species(species_id) if species_id else None
+    frequency = _watering_frequency_days(species_cache[species_id])
+
+    if _is_older_than_last_watering(occurred_at, plant.get("last_watered_at")):
+        return  # a backdated log must not move the plant's dates back
+
+    fields = {"last_watered_at": occurred_at}
+    if frequency:
+        watered_on = datetime.fromisoformat(occurred_at).date()
+        fields["next_watering_date"] = (watered_on + timedelta(days=frequency)).isoformat()
+    garden_data.update_plant_fields(garden_id, instance_id, fields)
+
+
+def _is_older_than_last_watering(occurred_at: str, last_watered_at) -> bool:
+    """True if this watering happened before the one already recorded on the plant."""
+    if not isinstance(last_watered_at, str):
+        return False
+    try:
+        new = datetime.fromisoformat(occurred_at)
+        last = datetime.fromisoformat(last_watered_at)
+        if new.tzinfo is None:
+            new = new.replace(tzinfo=timezone.utc)
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        return new < last
+    except ValueError:
+        return False
+
+
 def bulk_log_watering(
     garden_id: str,
     instance_ids,
@@ -316,8 +422,6 @@ def bulk_log_watering(
 
     item = _build_log_item(ActionType.watered.value, notes=notes, logged_by=logged_by)
     occurred_at = _validate_timestamp("occurred_at", occurred_at) if occurred_at else _now_iso()
-    watered_on = datetime.fromisoformat(occurred_at).date()
-
     plants = {iid: garden_data.get_plant(garden_id, iid) for iid in instance_ids}
     unrecognised = [iid for iid, plant in plants.items() if not plant]
     if unrecognised:
@@ -329,11 +433,7 @@ def bulk_log_watering(
 
     # Validation passed. Look up today's tasks once so we only complete tasks
     # that exist (update_item on a missing key would create a stray task).
-    today = _today()
-    today_task_keys = {
-        task.get("scheduled_date_instance_id")
-        for task in watering_schedule.list_due(garden_id, today)
-    }
+    today_task_keys = _today_task_keys(garden_id)
     species_cache: dict = {}
 
     created = []
@@ -346,23 +446,15 @@ def bulk_log_watering(
             action_id=action_id,
             item=dict(item),
         )
-
-        task_key = f"{today}#{iid}"
-        if task_key in today_task_keys:
-            watering_schedule.mark_completed(
-                garden_id, task_key, completed_by=user_id, completed_at=occurred_at,
-            )
-
-        species_id = plants[iid].get("species_id")
-        if species_id not in species_cache:
-            species_cache[species_id] = species_dal.get_species(species_id) if species_id else None
-        frequency = _watering_frequency_days(species_cache[species_id])
-
-        fields = {"last_watered_at": occurred_at}
-        if frequency:
-            fields["next_watering_date"] = (watered_on + timedelta(days=frequency)).isoformat()
-        garden_data.update_plant_fields(garden_id, iid, fields)
-
+        _apply_watering(
+            garden_id,
+            iid,
+            plants[iid],
+            occurred_at,
+            today_task_keys=today_task_keys,
+            species_cache=species_cache,
+            user_id=user_id,
+        )
         created.append({
             "action_id": action_id,
             "instance_id": iid,
@@ -370,6 +462,7 @@ def bulk_log_watering(
             "occurred_at": occurred_at,
         })
 
+    request_summary_refresh(garden_id)
     return {"logged_count": len(created), "created": created}
 
 

@@ -27,6 +27,7 @@ class _AppShellState extends State<AppShell> {
   /// once and keep their state; without a signal they would show whatever they
   /// loaded at start-up (for example no plants) after the data has changed on
   /// another tab. Bumping a tab's signal makes it reload.
+  final _home = ValueNotifier<int>(0);
   final _watering = ValueNotifier<int>(0);
   final _plants = ValueNotifier<int>(0);
   final _profile = ValueNotifier<int>(0);
@@ -38,11 +39,15 @@ class _AppShellState extends State<AppShell> {
   ChatCubit _gardenChatCubit() {
     return _gardenChat ??= () {
       final repo = RepositoryProvider.of<GardenChatRepository>(context);
-      return ChatCubit.custom(
-        send: repo.sendMessage,
-        reset: repo.resetChat,
-      );
+      return ChatCubit.custom(send: repo.sendMessage, reset: repo.resetChat);
     }();
+  }
+
+  /// Opens the garden chat. The assistant can add plants and log actions, so
+  /// Home reloads once the chat is closed.
+  Future<void> _openGardenChat() async {
+    await GardenChatScreen.show(context, _gardenChatCubit());
+    if (mounted) _home.value++;
   }
 
   /// Whether this app was built with a garden chat. The chat button is only
@@ -52,6 +57,7 @@ class _AppShellState extends State<AppShell> {
   @override
   void dispose() {
     _gardenChat?.dispose();
+    _home.dispose();
     _watering.dispose();
     _plants.dispose();
     _profile.dispose();
@@ -61,6 +67,8 @@ class _AppShellState extends State<AppShell> {
   void _onTabTapped(int index) {
     setState(() => _currentIndex = index);
     switch (index) {
+      case 0:
+        _home.value++;
       case 1:
         _watering.value++;
       case 2:
@@ -73,7 +81,10 @@ class _AppShellState extends State<AppShell> {
   @override
   Widget build(BuildContext context) {
     final screens = <Widget>[
-      DashboardScreen(sessionService: widget.sessionService),
+      DashboardScreen(
+        sessionService: widget.sessionService,
+        reloadSignal: _home,
+      ),
       WateringScreen(reloadSignal: _watering),
       PlantsScreen(reloadSignal: _plants),
       ProfileScreen(reloadSignal: _profile),
@@ -88,8 +99,7 @@ class _AppShellState extends State<AppShell> {
               tooltip: 'Ask the garden assistant',
               backgroundColor: AppColors.darkGreen,
               foregroundColor: Colors.white,
-              onPressed: () =>
-                  GardenChatScreen.show(context, _gardenChatCubit()),
+              onPressed: _openGardenChat,
               child: const Icon(Icons.chat_bubble_outline),
             )
           : null,

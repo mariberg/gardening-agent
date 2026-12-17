@@ -49,13 +49,12 @@ class HomeLoaded extends HomeState {
     bool? summaryBeingPrepared,
     bool? summaryFallback,
     bool? summaryRefreshing,
-  }) =>
-      HomeLoaded(
-        summary: summary ?? this.summary,
-        summaryBeingPrepared: summaryBeingPrepared ?? this.summaryBeingPrepared,
-        summaryFallback: summaryFallback ?? this.summaryFallback,
-        summaryRefreshing: summaryRefreshing ?? this.summaryRefreshing,
-      );
+  }) => HomeLoaded(
+    summary: summary ?? this.summary,
+    summaryBeingPrepared: summaryBeingPrepared ?? this.summaryBeingPrepared,
+    summaryFallback: summaryFallback ?? this.summaryFallback,
+    summaryRefreshing: summaryRefreshing ?? this.summaryRefreshing,
+  );
 }
 
 /// Emitted when every poll attempt has thrown an exception and no
@@ -88,12 +87,14 @@ class HomeSummaryFallback extends HomeState {
 /// ### Waiting for a newer summary
 /// The backend caches the summary, so a `GET` right after the garden changed
 /// (or right after the app opened and asked for a refresh) returns the old one.
-/// [refreshSummary] and `loadDashboard(expectUpdate: true)` therefore keep the
-/// cached summary on screen (`summaryRefreshing: true`) and poll until one with
-/// a later `generated_at` arrives, or the polls run out, in which case the old
-/// summary simply stays.
+/// The backend flags that case (`DashboardSummary.refreshing`), and the app
+/// asks for it explicitly at start-up with `loadDashboard(expectUpdate: true)`.
+/// Either way the cubit keeps the cached summary on screen
+/// (`summaryRefreshing: true`) and polls until one with a later `generated_at`
+/// arrives, or the polls run out, in which case the old summary simply stays.
 class HomeCubit extends ChangeNotifier {
-  HomeCubit(this._repo, {int maxPolls = defaultMaxPolls}) : _maxPolls = maxPolls;
+  HomeCubit(this._repo, {int maxPolls = defaultMaxPolls})
+    : _maxPolls = maxPolls;
 
   final DashboardRepository _repo;
 
@@ -138,6 +139,17 @@ class HomeCubit extends ChangeNotifier {
       final summary = await _repo.getDashboardSummary();
       if (_disposed) return;
 
+      // The backend says a newer summary is being generated (the garden changed
+      // since this one was made): keep showing it and wait for the new one.
+      if (!_awaitingUpdate &&
+          summary.refreshing &&
+          summary.aiSummaryText != null) {
+        _awaitingUpdate = true;
+        _baselineSet = false;
+        _baseline = null;
+        _pollCount = 0;
+      }
+
       if (_awaitingUpdate) {
         _onFetchWhileAwaitingUpdate(summary);
         return;
@@ -172,27 +184,6 @@ class HomeCubit extends ChangeNotifier {
         _emit(const HomeSummaryFallback());
       }
     }
-  }
-
-  /// Asks the backend to regenerate the summary (`POST /agent/session-open`),
-  /// e.g. after a plant was added, then waits for the new one. The current
-  /// summary stays visible, marked as refreshing, in the meantime.
-  Future<void> refreshSummary(String userLocation) async {
-    final current = _state;
-    if (current is HomeLoaded) {
-      _emit(current.copyWith(
-        summaryRefreshing: current.summary.aiSummaryText != null,
-        summaryFallback: false,
-      ));
-    }
-    try {
-      await _repo.triggerSessionOpen(userLocation);
-    } catch (_) {
-      // Fire-and-forget: if the trigger failed there is simply nothing newer to
-      // wait for, and the polls below run out quietly.
-    }
-    if (_disposed) return;
-    await loadDashboard(expectUpdate: true);
   }
 
   // -------------------------------------------------------------------------
@@ -250,11 +241,13 @@ class HomeCubit extends ChangeNotifier {
         ? current.summary
         : summary;
     final hasText = shown.aiSummaryText != null;
-    _emit(HomeLoaded(
-      summary: shown,
-      summaryBeingPrepared: !hasText,
-      summaryRefreshing: hasText,
-    ));
+    _emit(
+      HomeLoaded(
+        summary: shown,
+        summaryBeingPrepared: !hasText,
+        summaryRefreshing: hasText,
+      ),
+    );
     _scheduleNextPoll();
   }
 
@@ -268,10 +261,9 @@ class HomeCubit extends ChangeNotifier {
       _emit(const HomeSummaryFallback());
       return;
     }
-    _emit(HomeLoaded(
-      summary: shown,
-      summaryFallback: shown.aiSummaryText == null,
-    ));
+    _emit(
+      HomeLoaded(summary: shown, summaryFallback: shown.aiSummaryText == null),
+    );
   }
 
   void _scheduleNextPoll() {

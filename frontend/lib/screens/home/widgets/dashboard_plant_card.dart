@@ -8,9 +8,12 @@ import '../../../theme/app_colors.dart';
 ///
 /// Tapping the card navigates to the plant detail screen.
 class DashboardPlantCard extends StatelessWidget {
-  const DashboardPlantCard({super.key, required this.plant});
+  const DashboardPlantCard({super.key, required this.plant, this.onReturned});
 
   final PlantInstance plant;
+
+  /// Called after the plant detail screen is closed.
+  final VoidCallback? onReturned;
 
   Color _statusColor(PlantStatus status) {
     switch (status) {
@@ -26,11 +29,12 @@ class DashboardPlantCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      onTap: () {
-        Navigator.of(context).pushNamed(
+      onTap: () async {
+        await Navigator.of(context).pushNamed(
           '/plant-detail',
           arguments: {'plantInstanceId': plant.instanceId},
         );
+        onReturned?.call();
       },
       child: Container(
         padding: const EdgeInsets.all(12),
@@ -42,10 +46,7 @@ class DashboardPlantCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              plant.emoji,
-              style: const TextStyle(fontSize: 32),
-            ),
+            Text(plant.emoji, style: const TextStyle(fontSize: 32)),
             const SizedBox(height: 8),
             Text(
               plant.nickname,
@@ -60,10 +61,7 @@ class DashboardPlantCard extends StatelessWidget {
             const SizedBox(height: 2),
             Text(
               plant.speciesCommonName,
-              style: const TextStyle(
-                fontSize: 12,
-                color: Colors.black54,
-              ),
+              style: const TextStyle(fontSize: 12, color: Colors.black54),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -82,10 +80,7 @@ class DashboardPlantCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     plant.statusLabel,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: Colors.black54,
-                    ),
+                    style: const TextStyle(fontSize: 11, color: Colors.black54),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),

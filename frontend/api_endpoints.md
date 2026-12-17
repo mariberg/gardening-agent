@@ -122,9 +122,12 @@ GET /api/v1/dashboard/summary
     { "label": "18°C today" },
     { "label": "Rain tomorrow" }
   ],
-  "generated_at": "2025-07-08T06:00:00Z"
+  "generated_at": "2025-07-08T06:00:00.000000Z",
+  "refreshing": false
 }
 ```
+
+`generated_at` is when the run that wrote the summary started. `refreshing` is `true` while the garden has changed since then (a plant added, an action logged, plants watered) and a newer summary is being generated. The old summary is still returned meanwhile, so the app keeps showing it and polls until `refreshing` is `false` again. The flag clears itself after 10 minutes if no new summary arrives.
 
 ---
 

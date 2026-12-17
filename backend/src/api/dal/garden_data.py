@@ -75,6 +75,35 @@ def create_garden_record(garden_id: str, item: dict) -> bool:
     return True
 
 
+def now_precise_iso() -> str:
+    """Now in UTC as a fixed-width ISO 8601 string with microseconds (``...:SS.ffffffZ``).
+
+    Fixed width, so two of these compare correctly as plain strings. Used for the
+    timestamps that decide whether the dashboard summary is up to date.
+    """
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def mark_garden_changed(garden_id: str) -> None:
+    """Record on the Garden_Record that the garden's data just changed.
+
+    Sets ``data_changed_at``. The dashboard summary counts as out of date while
+    this is later than the summary's ``generated_at``. Does nothing if the
+    garden record doesn't exist (the update never creates one).
+    """
+    try:
+        _get_table().update_item(
+            Key={"garden_id": garden_id, "sort_key": "GARDEN"},
+            UpdateExpression="SET #changed = :now",
+            ConditionExpression="attribute_exists(garden_id)",
+            ExpressionAttributeNames={"#changed": "data_changed_at"},
+            ExpressionAttributeValues={":now": now_precise_iso()},
+        )
+    except ClientError as exc:
+        if not _is_condition_failure(exc):
+            raise
+
+
 def update_garden_location(
     garden_id: str,
     latitude: float,
@@ -279,14 +308,31 @@ def get_dashboard_summary(garden_id: str) -> Optional[dict]:
     return resp.get("Item")
 
 
-def put_dashboard_summary(garden_id: str, item: dict) -> None:
-    """Write or overwrite the dashboard summary for a garden."""
-    table = _get_table()
+def put_dashboard_summary(garden_id: str, item: dict) -> bool:
+    """Write or overwrite the dashboard summary for a garden.
+
+    Returns True if written. If ``item`` has a ``generated_at`` and the stored
+    summary is newer, nothing is written and False is returned: two summary runs
+    can overlap (one per change to the garden), and the run that started first
+    must not replace the result of the one that started later.
+    """
     item = dict(item)
     item["garden_id"] = garden_id
     item["sort_key"] = "DASHBOARD"
     item["entity_type"] = "dashboard"
-    table.put_item(Item=item)
+    kwargs: dict = {"Item": item}
+    if item.get("generated_at"):
+        kwargs["ConditionExpression"] = (
+            "attribute_not_exists(generated_at) OR generated_at <= :generated_at"
+        )
+        kwargs["ExpressionAttributeValues"] = {":generated_at": item["generated_at"]}
+    try:
+        _get_table().put_item(**kwargs)
+    except ClientError as exc:
+        if _is_condition_failure(exc):
+            return False
+        raise
+    return True
 
 
 # ---------------------------------------------------------------------------

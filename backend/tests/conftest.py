@@ -224,3 +224,17 @@ def api():
         return response["statusCode"], decoded
 
     return call
+
+
+@pytest.fixture(autouse=True)
+def summary_refresh():
+    """Stop garden writes from starting summary refreshes during tests.
+
+    Every plant, action-log and watering write calls
+    ``garden_service.request_summary_refresh``, which marks the garden changed
+    and invokes the Lambda. That must never reach AWS from a test, so it is
+    replaced with a mock for every test. Tests that care assert on the mock;
+    tests of the real function use ``REAL_REQUEST_SUMMARY_REFRESH`` below.
+    """
+    with patch("src.api.services.garden_service.request_summary_refresh") as mock:
+        yield mock

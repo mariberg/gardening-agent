@@ -8,9 +8,13 @@ import 'dashboard_plant_card.dart';
 /// Uses [shrinkWrap] and [NeverScrollableScrollPhysics] so it can live
 /// inside a parent [SingleChildScrollView] without conflicting scroll contexts.
 class PlantGrid extends StatelessWidget {
-  const PlantGrid({super.key, required this.plants});
+  const PlantGrid({super.key, required this.plants, this.onReturned});
 
   final List<PlantInstance> plants;
+
+  /// Called when the user comes back from a plant's detail screen, where they
+  /// may have logged an action.
+  final VoidCallback? onReturned;
 
   @override
   Widget build(BuildContext context) {
@@ -23,7 +27,10 @@ class PlantGrid extends StatelessWidget {
         crossAxisSpacing: 12,
         mainAxisSpacing: 12,
         children: plants
-            .map((plant) => DashboardPlantCard(plant: plant))
+            .map(
+              (plant) =>
+                  DashboardPlantCard(plant: plant, onReturned: onReturned),
+            )
             .toList(),
       ),
     );

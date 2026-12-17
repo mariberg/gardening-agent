@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
-from src.api.dal import garden_data, species as species_dal
+from src.api.dal import garden_data, species as species_dal, watering_schedule
 from src.api.errors import ApiError
 from src.api.services import garden_service
 
@@ -32,10 +32,15 @@ def dal():
                       if (g, i) == (GARDEN, "rose-01") else None) as get_plant, \
          patch.object(garden_data, "put_plant") as put_plant, \
          patch.object(garden_data, "put_log") as put_log, \
+         patch.object(garden_data, "update_plant_fields") as update_plant_fields, \
+         patch.object(watering_schedule, "list_due", return_value=[]) as list_due, \
+         patch.object(watering_schedule, "mark_completed") as mark_completed, \
          patch.object(species_dal, "get_species",
                       side_effect=lambda s: {"common_name": "Rose"} if s == "plant#rose" else None), \
          patch.object(garden_service, "_now_iso", return_value=NOW):
-        yield {"get_plant": get_plant, "put_plant": put_plant, "put_log": put_log}
+        yield {"get_plant": get_plant, "put_plant": put_plant, "put_log": put_log,
+               "update_plant_fields": update_plant_fields, "list_due": list_due,
+               "mark_completed": mark_completed}
 
 
 def assert_rejected(call, status: int, fragment: str):
